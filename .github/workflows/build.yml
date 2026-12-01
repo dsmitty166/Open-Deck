@@ -1,0 +1,82 @@
+# Builds the firmware on every push to main and publishes the web installer
+# (GitHub Pages). A tag like v0.2.0 additionally creates a GitHub release with the
+# firmware files attached.
+#
+# One-time setup on GitHub: Settings -> Pages -> Source: "GitHub Actions".
+name: Build firmware and web installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write     # release
+  pages: write        # web installer
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # PlatformIO packages and the rebuilt ESP-IDF: the first build takes ~15 min,
+      # with the cache a few minutes
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}-${{ github.sha }}
+          restore-keys: |
+            pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build
+        run: pio run -e open-deck
+
+      - name: Collect installer files
+        run: |
+          B=.pio/build/open-deck
+          mkdir -p site
+          cp web/index.html site/
+          cp $B/bootloader.bin $B/partitions.bin $B/firmware.bin $B/firmware.factory.bin site/
+          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin site/
+          python web/make_manifest.py site
+          ls -l site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            site/firmware.factory.bin
+            site/firmware.bin
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'   # Pages only deploys from the default branch
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

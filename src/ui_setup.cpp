@@ -1,0 +1,415 @@
+// First-run WiFi setup, printer search ("Add Printer") and the printer form.
+#include "ui.h"
+#include <WiFi.h>
+
+// =====================================================================
+//  WiFi
+// =====================================================================
+static lv_obj_t *wifiOv = nullptr, *wifiList = nullptr, *wifiScanLbl = nullptr;
+static lv_obj_t *pwOv = nullptr, *pwTa = nullptr, *pwStatus = nullptr, *pwConnect = nullptr;
+static bool      wifiFirst = false, scanning = false, connecting = false;
+static uint32_t  connectStart = 0;
+static char      pendSsid[33];
+
+static void startScan() {
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true);
+  scanning = true;
+  if (wifiScanLbl) lv_label_set_text(wifiScanLbl, ICO_WIFI_FIND "  Searching for networks...");
+}
+
+static void wifiOvDeleted(lv_event_t*) { wifiOv = nullptr; wifiList = nullptr; wifiScanLbl = nullptr; scanning = false; }
+static void pwOvDeleted(lv_event_t*) { pwOv = nullptr; pwTa = nullptr; pwStatus = nullptr; connecting = false; }
+
+// last reason the WiFi driver gave for a failed / lost connection
+static volatile int wifiReason = 0;
+static bool reasonHooked = false;
+
+static const char* reasonText(int r) {
+  switch (r) {
+    case 2: case 15: case 204: case 202:
+      return "The router rejected the password.";
+    case 201: case 210: case 211:
+      return "Network not found on 2.4 GHz (5 GHz only, or WPA3-only security?).";
+    case 212: return "Signal too weak.";
+    case 203: case 205: return "The router refused the connection (MAC filter / client limit?).";
+    default: return "Could not connect.";
+  }
+}
+
+static void doConnect() {
+  const char* pw = lv_textarea_get_text(pwTa);
+  if (!pendSsid[0]) return;
+  if (!reasonHooked) {
+    reasonHooked = true;
+    WiFi.onEvent([](arduino_event_id_t ev, arduino_event_info_t info) {
+      if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+        wifiReason = info.wifi_sta_disconnected.reason;
+        Serial.printf("WiFi disconnected, reason %d\n", wifiReason);
+      }
+    });
+  }
+  // a running scan or an old connection attempt blocks a new one
+  for (int i = 0; i < 50 && WiFi.scanComplete() == WIFI_SCAN_RUNNING; i++) delay(100);
+  WiFi.scanDelete();
+  scanning = false;
+  WiFi.disconnect(false, true);
+  delay(400);
+  wifiReason = 0;
+  Serial.printf("Connecting to \"%s\" (password %u characters)\n", pendSsid, (unsigned)strlen(pw));
+  WiFi.begin(pendSsid, pw);
+  connecting = true;
+  connectStart = millis();
+  lv_label_set_text(pwStatus, ICO_WIFI_FIND "  Connecting...");
+  lv_obj_set_style_text_color(pwStatus, C_DIM, 0);
+}
+
+static void pwConnectCb(lv_event_t*) { doConnect(); }
+static void pwKbCb(lv_event_t* e) {
+  if (lv_event_get_code(e) == LV_EVENT_READY) doConnect();
+}
+static void pwEyeCb(lv_event_t* e) {
+  bool hidden = lv_textarea_get_password_mode(pwTa);
+  lv_textarea_set_password_mode(pwTa, !hidden);
+  lv_label_set_text(lv_obj_get_child((lv_obj_t*)lv_event_get_target(e), 0), hidden ? ICO_VIS_OFF : ICO_VISIBILITY);
+}
+
+static void openPassword(const char* ssid, bool askSsid) {
+  strlcpy(pendSsid, ssid, sizeof(pendSsid));
+  pwOv = ui_overlay("WiFi password", true);
+  lv_obj_add_event_cb(pwOv, pwOvDeleted, LV_EVENT_DELETE, nullptr);
+  lv_obj_t* b = ui_overlay_body(pwOv);
+  char t[80];
+  snprintf(t, sizeof(t), ICO_WIFI "  %s", askSsid ? "Network name and password" : ssid);
+  lv_obj_t* l = ui_label(b, B18, C_TEXT, t);
+  lv_obj_set_pos(l, 24, 14);
+  int y = 50;
+  if (askSsid) {
+    lv_obj_t* st = ui_textarea(b, "Network name (SSID)", false);
+    lv_obj_set_pos(st, 24, y);
+    lv_obj_set_width(st, 360);
+    lv_obj_add_event_cb(st, [](lv_event_t* e) {
+      strlcpy(pendSsid, lv_textarea_get_text((lv_obj_t*)lv_event_get_target(e)), sizeof(pendSsid));
+    }, LV_EVENT_VALUE_CHANGED, nullptr);
+    pwTa = ui_textarea(b, "Password", true);
+    lv_obj_set_pos(pwTa, 400, y);
+    lv_obj_set_width(pwTa, 300);
+    lv_obj_t* kb = ui_keyboard(b, st);
+    lv_obj_add_event_cb(kb, pwKbCb, LV_EVENT_READY, nullptr);
+    lv_obj_add_event_cb(st, [](lv_event_t* e) {
+      lv_keyboard_set_textarea((lv_obj_t*)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
+    }, LV_EVENT_FOCUSED, kb);
+    lv_obj_add_event_cb(pwTa, [](lv_event_t* e) {
+      lv_keyboard_set_textarea((lv_obj_t*)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
+    }, LV_EVENT_FOCUSED, kb);
+  } else {
+    pwTa = ui_textarea(b, "Password", true);
+    lv_obj_set_pos(pwTa, 24, y);
+    lv_obj_set_width(pwTa, 520);
+    lv_obj_t* kb = ui_keyboard(b, pwTa);
+    lv_obj_add_event_cb(kb, pwKbCb, LV_EVENT_READY, nullptr);
+    lv_obj_add_state(pwTa, LV_STATE_FOCUSED);
+  }
+  lv_obj_t* eye = ui_icon_button(b, ICO_VISIBILITY, I24, C_DIM);
+  lv_obj_set_pos(eye, askSsid ? 704 : 552, y + 2);
+  lv_obj_add_event_cb(eye, pwEyeCb, LV_EVENT_CLICKED, nullptr);
+  pwConnect = ui_button(b, "Connect", C_GREEN, true);
+  lv_obj_set_pos(pwConnect, askSsid ? 24 : 610, askSsid ? y + 56 : y + 2);
+  lv_obj_add_event_cb(pwConnect, pwConnectCb, LV_EVENT_CLICKED, nullptr);
+  pwStatus = ui_label(b, F14, C_DIM, "Only 2.4 GHz networks are supported.");
+  lv_obj_set_pos(pwStatus, askSsid ? 160 : 24, askSsid ? y + 66 : y + 58);
+}
+
+static void netClick(lv_event_t* e) {
+  lv_obj_t* row = (lv_obj_t*)lv_event_get_current_target(e);
+  const char* ssid = (const char*)lv_obj_get_user_data(row);
+  openPassword(ssid, false);
+}
+static void otherClick(lv_event_t*) { openPassword("", true); }
+static void rescanClick(lv_event_t*) { startScan(); }
+static void freeSsid(lv_event_t* e) { free(lv_obj_get_user_data((lv_obj_t*)lv_event_get_target(e))); }
+
+static void fillNetworks(int n) {
+  lv_obj_clean(wifiList);
+  // strongest first, without duplicates
+  int idx[40];
+  int cnt = 0;
+  for (int i = 0; i < n && cnt < 40; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;
+    bool dup = false;
+    for (int k = 0; k < cnt; k++) if (WiFi.SSID(idx[k]) == s) dup = true;
+    if (!dup) idx[cnt++] = i;
+  }
+  for (int a = 0; a < cnt; a++)
+    for (int b2 = a + 1; b2 < cnt; b2++)
+      if (WiFi.RSSI(idx[b2]) > WiFi.RSSI(idx[a])) { int t = idx[a]; idx[a] = idx[b2]; idx[b2] = t; }
+  for (int k = 0; k < cnt; k++) {
+    int i = idx[k];
+    lv_obj_t* r = ui_panel(wifiList, 0, 0, SCREEN_W - 48, 52);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(r, C_CARD2, LV_STATE_PRESSED);
+    lv_obj_set_user_data(r, strdup(WiFi.SSID(i).c_str()));
+    lv_obj_add_event_cb(r, netClick, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(r, freeSsid, LV_EVENT_DELETE, nullptr);
+    int rssi = WiFi.RSSI(i);
+    lv_obj_t* ic = ui_label(r, I24, rssi > -67 ? C_GREEN : (rssi > -78 ? C_YELLOW : C_RED), ICO_WIFI);
+    lv_obj_align(ic, LV_ALIGN_LEFT_MID, 14, 0);
+    lv_obj_t* nm = ui_label(r, B16, C_TEXT, WiFi.SSID(i).c_str());
+    lv_obj_align(nm, LV_ALIGN_LEFT_MID, 52, 0);
+    if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN) {
+      lv_obj_t* lk = ui_label(r, I20, C_FAINT, ICO_LOCK);
+      lv_obj_align(lk, LV_ALIGN_RIGHT_MID, -16, 0);
+    }
+  }
+  char t[48];
+  snprintf(t, sizeof(t), ICO_WIFI "  %d networks found", cnt);
+  lv_label_set_text(wifiScanLbl, t);
+}
+
+void setup_wifi_open(bool firstRun) {
+  if (wifiOv) return;
+  wifiFirst = firstRun;
+  wifiOv = ui_overlay(firstRun ? "Welcome - connect to WiFi" : "WiFi", !firstRun);
+  lv_obj_add_event_cb(wifiOv, wifiOvDeleted, LV_EVENT_DELETE, nullptr);
+  lv_obj_t* b = ui_overlay_body(wifiOv);
+  wifiScanLbl = ui_label(b, F14, C_DIM, "");
+  lv_obj_set_pos(wifiScanLbl, 24, 16);
+  lv_obj_t* other = ui_button(b, "Other network", C_DIM, false);
+  lv_obj_set_pos(other, SCREEN_W - 340, 6);
+  lv_obj_add_event_cb(other, otherClick, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* re = ui_button(b, ICO_REFRESH "  Search again", C_GREEN, false);
+  lv_obj_set_pos(re, SCREEN_W - 190, 6);
+  lv_obj_add_event_cb(re, rescanClick, LV_EVENT_CLICKED, nullptr);
+  wifiList = ui_box(b, 24, 56, SCREEN_W - 48, SCREEN_H - HEADER_H - 6 - 66);
+  lv_obj_add_flag(wifiList, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(wifiList, LV_DIR_VER);
+  lv_obj_set_flex_flow(wifiList, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(wifiList, 8, 0);
+  startScan();
+}
+
+// =====================================================================
+//  Add printer: search list
+// =====================================================================
+static lv_obj_t *addOv = nullptr, *addList = nullptr, *addStatus = nullptr;
+static char      addListKey[MAX_DISCOVERED * 40];
+
+static void addOvDeleted(lv_event_t*) { addOv = nullptr; addList = nullptr; g_discoverFast = false; }
+static void manualClick(lv_event_t*) { setup_printer_form(-1, nullptr); }
+static void discClick(lv_event_t* e) {
+  Discovered* d = (Discovered*)lv_obj_get_user_data((lv_obj_t*)lv_event_get_current_target(e));
+  setup_printer_form(-1, d);
+}
+static void freeDisc(lv_event_t* e) { free(lv_obj_get_user_data((lv_obj_t*)lv_event_get_target(e))); }
+
+static void refreshAddList() {
+  Discovered list[MAX_DISCOVERED];
+  uint8_t n = 0;
+  char key[sizeof(addListKey)] = "";
+  LOCK();
+  for (uint8_t i = 0; i < g_discCount; i++) {
+    bool known = false;
+    for (uint8_t s = 0; s < MAX_PRINTERS; s++)
+      if (g_slots[s].used && !strcmp(g_slots[s].cfg.serial, g_disc[i].serial)) known = true;
+    if (!known) list[n++] = g_disc[i];
+  }
+  UNLOCK();
+  for (uint8_t i = 0; i < n; i++) {
+    strlcat(key, list[i].serial, sizeof(key));
+    strlcat(key, list[i].ip, sizeof(key));
+  }
+  if (!strcmp(key, addListKey) && lv_obj_get_child_count(addList)) return;
+  strlcpy(addListKey, key, sizeof(addListKey));
+  lv_obj_clean(addList);
+  for (uint8_t i = 0; i < n; i++) {
+    lv_obj_t* r = ui_panel(addList, 0, 0, SCREEN_W - 48, 64);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(r, C_CARD2, LV_STATE_PRESSED);
+    Discovered* d = (Discovered*)malloc(sizeof(Discovered));
+    *d = list[i];
+    lv_obj_set_user_data(r, d);
+    lv_obj_add_event_cb(r, discClick, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(r, freeDisc, LV_EVENT_DELETE, nullptr);
+    lv_obj_t* ic = ui_label(r, I32, C_GREEN, ICO_PRINT);
+    lv_obj_align(ic, LV_ALIGN_LEFT_MID, 14, 0);
+    const char* mn = modelName(d->model);
+    lv_obj_t* nm = ui_label(r, B16, C_TEXT, d->name[0] ? d->name : mn);
+    lv_obj_set_pos(nm, 60, 10);
+    char sub[80];
+    snprintf(sub, sizeof(sub), "%s   \xC2\xB7   %s", mn[0] ? mn : "Bambu Lab printer", d->ip);
+    lv_obj_t* sl = ui_label(r, F12, C_DIM, sub);
+    lv_obj_set_pos(sl, 60, 34);
+    lv_obj_t* add = ui_button(r, ICO_ADD "  Add", C_GREEN, true);
+    lv_obj_align(add, LV_ALIGN_RIGHT_MID, -12, 0);
+    lv_obj_remove_flag(add, LV_OBJ_FLAG_CLICKABLE);   // the whole row is the button
+  }
+  lv_label_set_text(addStatus, n ? ICO_WIFI_FIND "  Printers found on your network - tap one to add it"
+                                 : ICO_WIFI_FIND "  Searching your network... (the printer must be switched on)");
+}
+
+void setup_add_printer_open() {
+  if (addOv) return;
+  addOv = ui_overlay("Add Printer", true);
+  lv_obj_add_event_cb(addOv, addOvDeleted, LV_EVENT_DELETE, nullptr);
+  g_discoverFast = true;
+  addListKey[0] = 0;
+  lv_obj_t* b = ui_overlay_body(addOv);
+  addStatus = ui_label(b, F14, C_DIM, "");
+  lv_obj_set_pos(addStatus, 24, 16);
+  lv_obj_t* sp = lv_spinner_create(b);
+  lv_obj_set_size(sp, 24, 24);
+  lv_obj_set_pos(sp, SCREEN_W - 48, 12);
+  lv_obj_set_style_arc_width(sp, 3, 0);
+  lv_obj_set_style_arc_width(sp, 3, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(sp, C_TRACK, 0);
+  lv_obj_set_style_arc_color(sp, C_GREEN, LV_PART_INDICATOR);
+  addList = ui_box(b, 24, 50, SCREEN_W - 48, 290);
+  lv_obj_add_flag(addList, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(addList, LV_DIR_VER);
+  lv_obj_set_flex_flow(addList, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(addList, 8, 0);
+  lv_obj_t* bottom = ui_box(b, 24, SCREEN_H - HEADER_H - 6 - 66, SCREEN_W - 48, 56);
+  lv_obj_t* l = ui_label(bottom, F14, C_DIM, "Printer not listed (other network, search blocked)?");
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_t* man = ui_button(bottom, ICO_EDIT "  Enter manually", C_TEXT, false);
+  lv_obj_align(man, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_add_event_cb(man, manualClick, LV_EVENT_CLICKED, nullptr);
+  refreshAddList();
+}
+
+// =====================================================================
+//  Printer form (new from search / manual / edit)
+// =====================================================================
+static lv_obj_t *formOv = nullptr, *fName, *fIp, *fSerial, *fCode, *fMsg, *fKb;
+static int       formSlot = -1;
+static char      formModel[16];
+
+static void formOvDeleted(lv_event_t*) { formOv = nullptr; }
+static void taFocus(lv_event_t* e) { lv_keyboard_set_textarea(fKb, (lv_obj_t*)lv_event_get_target(e)); }
+
+static lv_obj_t* field(lv_obj_t* parent, int x, int y, int w, const char* cap, const char* val, const char* ph) {
+  lv_obj_t* c = ui_label(parent, F12, C_DIM, cap);
+  lv_obj_set_pos(c, x, y);
+  lv_obj_t* ta = ui_textarea(parent, ph, false);
+  lv_obj_set_pos(ta, x, y + 18);
+  lv_obj_set_width(ta, w);
+  lv_textarea_set_text(ta, val ? val : "");
+  lv_obj_add_event_cb(ta, taFocus, LV_EVENT_FOCUSED, nullptr);
+  return ta;
+}
+
+static void formSave(lv_event_t*) {
+  PrinterConfig c = {};
+  strlcpy(c.name, lv_textarea_get_text(fName), sizeof(c.name));
+  strlcpy(c.ip, lv_textarea_get_text(fIp), sizeof(c.ip));
+  strlcpy(c.serial, lv_textarea_get_text(fSerial), sizeof(c.serial));
+  strlcpy(c.code, lv_textarea_get_text(fCode), sizeof(c.code));
+  strlcpy(c.model, formModel, sizeof(c.model));
+  IPAddress ip;
+  const char* err = nullptr;
+  if (!c.name[0]) err = "Please enter a name.";
+  else if (!ip.fromString(c.ip)) err = "Please enter a valid IP address, e.g. 192.168.1.50";
+  else if (strlen(c.serial) < 8) err = "Please enter the serial number (printer screen or Bambu Handy).";
+  else if (strlen(c.code) < 6) err = "Please enter the access code (8 characters).";
+  if (err) {
+    lv_label_set_text(fMsg, err);
+    lv_obj_set_style_text_color(fMsg, C_RED, 0);
+    return;
+  }
+  if (formSlot < 0) {
+    if (printers_add(c) < 0) {
+      lv_label_set_text(fMsg, "Maximum number of printers reached.");
+      lv_obj_set_style_text_color(fMsg, C_RED, 0);
+      return;
+    }
+    ui_toast("Printer added - connecting...");
+  } else {
+    printers_update(formSlot, c);
+    thumb_forget(formSlot);
+    ui_toast("Printer saved");
+  }
+  ui_overlay_close(formOv);
+  ui_overlay_close(addOv);
+  ui_rebuild_printers();
+}
+
+void setup_printer_form(int slot, const Discovered* d) {
+  if (formOv) return;
+  formSlot = slot;
+  PrinterConfig c = {};
+  if (slot >= 0) {
+    c = g_snapCfg[slot];
+  } else if (d) {
+    const char* mn = modelName(d->model);
+    strlcpy(c.name, mn[0] && strcmp(mn, d->model) ? mn : d->name, sizeof(c.name));
+    strlcpy(c.ip, d->ip, sizeof(c.ip));
+    strlcpy(c.serial, d->serial, sizeof(c.serial));
+    strlcpy(c.model, d->model, sizeof(c.model));
+  }
+  strlcpy(formModel, c.model, sizeof(formModel));
+  formOv = ui_overlay(slot >= 0 ? "Edit Printer" : "Add Printer", true);
+  lv_obj_add_event_cb(formOv, formOvDeleted, LV_EVENT_DELETE, nullptr);
+  lv_obj_t* b = ui_overlay_body(formOv);
+  const int w = (SCREEN_W - 48 - 16) / 2;
+  fName = field(b, 24, 6, w, "NAME ON THE DISPLAY", c.name, "e.g. P1S");
+  fIp = field(b, 24 + w + 16, 6, w, "IP ADDRESS", c.ip, "e.g. 192.168.1.50");
+  fSerial = field(b, 24, 72, w, "SERIAL NUMBER", c.serial, "e.g. 01P00A000000000");
+  fCode = field(b, 24 + w + 16, 72, w, "ACCESS CODE", c.code, "8 characters");
+  fMsg = ui_label(b, F12, C_DIM,
+                  "Access code: printer screen > Settings > Network / WLAN. "
+                  "LAN Only mode is not needed.");
+  lv_obj_set_pos(fMsg, 24, 142);
+  lv_obj_set_width(fMsg, SCREEN_W - 48 - 150);
+  lv_label_set_long_mode(fMsg, LV_LABEL_LONG_WRAP);
+  lv_obj_t* save = ui_button(b, ICO_CHECK "  Save", C_GREEN, true);
+  lv_obj_set_pos(save, SCREEN_W - 24 - 120, 140);
+  lv_obj_set_width(save, 120);
+  lv_obj_add_event_cb(save, formSave, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* first = (d && slot < 0) ? fCode : fName;
+  fKb = ui_keyboard(b, first);
+  lv_obj_add_state(first, LV_STATE_FOCUSED);
+  lv_obj_add_event_cb(fKb, formSave, LV_EVENT_READY, nullptr);
+}
+
+// =====================================================================
+void setup_tick() {
+  // WiFi scan finished?
+  if (scanning && wifiList) {
+    int n = WiFi.scanComplete();
+    if (n >= 0) {
+      scanning = false;
+      fillNetworks(n);
+    } else if (n == WIFI_SCAN_FAILED) {
+      scanning = false;
+      lv_label_set_text(wifiScanLbl, "Search failed - tap \"Search again\"");
+    }
+  }
+  // connecting with new WiFi credentials
+  if (connecting && pwOv) {
+    if (WiFi.status() == WL_CONNECTED) {
+      connecting = false;
+      strlcpy(g_set.ssid, pendSsid, sizeof(g_set.ssid));
+      strlcpy(g_set.pass, lv_textarea_get_text(pwTa), sizeof(g_set.pass));
+      storage_save_wifi();
+      bool first = wifiFirst;
+      ui_overlay_close(pwOv);
+      ui_overlay_close(wifiOv);
+      ui_toast("WiFi connected");
+      if (first && !g_orderCount) setup_add_printer_open();
+    } else if (millis() - connectStart > 20000) {
+      connecting = false;
+      char m[160];
+      snprintf(m, sizeof(m), ICO_WARNING "  %s  (code %d)", reasonText(wifiReason), wifiReason);
+      lv_label_set_text(pwStatus, m);
+      lv_obj_set_style_text_color(pwStatus, C_RED, 0);
+      if (g_set.ssid[0]) WiFi.begin(g_set.ssid, g_set.pass);   // back to the saved network
+    }
+  }
+  // printer search list
+  static uint32_t lastList = 0;
+  if (addOv && millis() - lastList > 1000) {
+    lastList = millis();
+    refreshAddList();
+  }
+}
