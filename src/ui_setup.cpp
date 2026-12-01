@@ -1,5 +1,6 @@
 // First-run WiFi setup, printer search ("Add Printer") and the printer form.
 #include "ui.h"
+#include "printer_art.h"
 #include <WiFi.h>
 
 // =====================================================================
@@ -96,19 +97,19 @@ static void openPassword(const char* ssid, bool askSsid) {
     lv_obj_set_width(pwTa, 300);
     lv_obj_t* kb = ui_keyboard(b, st);
     lv_obj_add_event_cb(kb, pwKbCb, LV_EVENT_READY, nullptr);
-    lv_obj_add_event_cb(st, [](lv_event_t* e) {
-      lv_keyboard_set_textarea((lv_obj_t*)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
-    }, LV_EVENT_FOCUSED, kb);
-    lv_obj_add_event_cb(pwTa, [](lv_event_t* e) {
-      lv_keyboard_set_textarea((lv_obj_t*)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
-    }, LV_EVENT_FOCUSED, kb);
+    auto attach = [](lv_event_t* e) {
+      ui_keyboard_attach((lv_obj_t*)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
+    };
+    lv_obj_add_event_cb(st, attach, LV_EVENT_FOCUSED, kb);
+    lv_obj_add_event_cb(pwTa, attach, LV_EVENT_FOCUSED, kb);
+    ui_focus(st);
   } else {
     pwTa = ui_textarea(b, "Password", true);
     lv_obj_set_pos(pwTa, 24, y);
     lv_obj_set_width(pwTa, 520);
     lv_obj_t* kb = ui_keyboard(b, pwTa);
     lv_obj_add_event_cb(kb, pwKbCb, LV_EVENT_READY, nullptr);
-    lv_obj_add_state(pwTa, LV_STATE_FOCUSED);
+    ui_focus(pwTa);
   }
   lv_obj_t* eye = ui_icon_button(b, ICO_VISIBILITY, I24, C_DIM);
   lv_obj_set_pos(eye, askSsid ? 704 : 552, y + 2);
@@ -204,14 +205,19 @@ static void discClick(lv_event_t* e) {
 static void freeDisc(lv_event_t* e) { free(lv_obj_get_user_data((lv_obj_t*)lv_event_get_target(e))); }
 
 static void refreshAddList() {
-  Discovered list[MAX_DISCOVERED];
+  static Discovered list[MAX_DISCOVERED];   // static: keeps ~1.5 KB off the UI task's stack
+  static char key[sizeof(addListKey)];
   uint8_t n = 0;
-  char key[sizeof(addListKey)] = "";
+  key[0] = 0;
   LOCK();
   for (uint8_t i = 0; i < g_discCount; i++) {
     bool known = false;
-    for (uint8_t s = 0; s < MAX_PRINTERS; s++)
-      if (g_slots[s].used && !strcmp(g_slots[s].cfg.serial, g_disc[i].serial)) known = true;
+    const Discovered& dd = g_disc[i];
+    for (uint8_t s = 0; s < MAX_PRINTERS; s++) {
+      if (!g_slots[s].used) continue;
+      if (dd.brand == BRAND_BAMBU ? !strcmp(g_slots[s].cfg.serial, dd.serial) : !strcmp(g_slots[s].cfg.ip, dd.ip))
+        known = true;   // Creality / Prusa: by address (they have no serial number in the config)
+    }
     if (!known) list[n++] = g_disc[i];
   }
   UNLOCK();
@@ -236,8 +242,9 @@ static void refreshAddList() {
     const char* mn = modelName(d->model);
     lv_obj_t* nm = ui_label(r, B16, C_TEXT, d->name[0] ? d->name : mn);
     lv_obj_set_pos(nm, 60, 10);
-    char sub[80];
-    snprintf(sub, sizeof(sub), "%s   \xC2\xB7   %s", mn[0] ? mn : "Bambu Lab printer", d->ip);
+    char sub[96];
+    snprintf(sub, sizeof(sub), "%s %s   \xC2\xB7   %s%s", brandName(d->brand), strcmp(mn, d->name) ? mn : "", d->ip,
+             d->brand == BRAND_PRUSA ? "   \xC2\xB7   beta" : "");
     lv_obj_t* sl = ui_label(r, F12, C_DIM, sub);
     lv_obj_set_pos(sl, 60, 34);
     lv_obj_t* add = ui_button(r, ICO_ADD "  Add", C_GREEN, true);
@@ -245,7 +252,7 @@ static void refreshAddList() {
     lv_obj_remove_flag(add, LV_OBJ_FLAG_CLICKABLE);   // the whole row is the button
   }
   lv_label_set_text(addStatus, n ? ICO_WIFI_FIND "  Printers found on your network - tap one to add it"
-                                 : ICO_WIFI_FIND "  Searching your network... (the printer must be switched on)");
+                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality and Prusa printers...");
 }
 
 void setup_add_printer_open() {
@@ -282,11 +289,116 @@ void setup_add_printer_open() {
 //  Printer form (new from search / manual / edit)
 // =====================================================================
 static lv_obj_t *formOv = nullptr, *fName, *fIp, *fSerial, *fCode, *fMsg, *fKb;
+static lv_obj_t* fPics[PIC_COUNT];
+static lv_obj_t* fPicBox;
+static lv_obj_t* fBrandBtn[BRAND_COUNT];
+static lv_obj_t* fSave;
 static int       formSlot = -1;
 static char      formModel[16];
+static uint8_t   formPic = PIC_AUTO;
+static uint8_t   formBrand = BRAND_BAMBU, formBrandOrig = BRAND_BAMBU;
+
+static const char* brandHint(uint8_t b) {
+  if (b == BRAND_CREALITY)
+    return "Creality printers with Creality OS (K1, K2, Hi, Ender-3 V3 KE, SparkX): only the IP address is "
+           "needed (printer screen > Settings > Network).";
+  if (b == BRAND_PRUSA)
+    return "BETA - PrusaLink (MK4, MK3.9, XL, MINI+, Core One): user \"maker\" and the password from the printer: "
+           "Settings > Network > PrusaLink. Or leave the user empty and enter an API key.";
+  return "Access code: printer screen > Settings > Network / WLAN. LAN Only mode is not needed.";
+}
+
+static void markPic() {
+  for (uint8_t i = 0; i < PIC_COUNT; i++)
+    if (fPics[i]) lv_obj_set_style_border_color(fPics[i], i == formPic ? C_GREEN : C_PANEL2, 0);
+}
+static void picClick(lv_event_t* e) {
+  formPic = (uint8_t)(intptr_t)lv_event_get_user_data(e);
+  markPic();
+}
+
+// pictures to choose from: "Auto" (picture of the detected model), the pictures of the
+// selected maker, and the fun ones
+static void buildPics() {
+  lv_obj_clean(fPicBox);
+  memset(fPics, 0, sizeof(fPics));
+  if (formPic != PIC_AUTO && printer_pic_brand(formPic) >= 0 && printer_pic_brand(formPic) != formBrand) formPic = PIC_AUTO;
+  lv_obj_t* cap = ui_label(fPicBox, F12, C_DIM, "PICTURE ON THE CARD");
+  lv_obj_set_pos(cap, 0, 0);
+  const int tw = 70, gap = 5;
+  int x = 0;
+  for (uint8_t i = 0; i < PIC_COUNT; i++) {
+    int b = printer_pic_brand(i);
+    if (i != PIC_AUTO && b >= 0 && b != formBrand) continue;
+    lv_obj_t* t = ui_panel(fPicBox, x, 20, tw, 96);
+    x += tw + gap;
+    lv_obj_set_style_bg_color(t, C_PANEL, 0);
+    lv_obj_set_style_border_width(t, 2, 0);
+    lv_obj_set_style_radius(t, 10, 0);
+    lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(t, C_PRESSED, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(t, picClick, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+    lv_obj_t* img = lv_image_create(t);
+    lv_image_set_src(img, printer_pic(i, formModel, 56, formBrand));
+    lv_obj_align(img, LV_ALIGN_TOP_MID, 0, 5);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t* l = ui_label(t, F11, i == PIC_AUTO ? C_DIM : C_TEXT, printer_pic_name(i));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, tw - 6);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -5);
+    fPics[i] = t;
+  }
+  markPic();
+}
+
+// Bambu Lab: serial number + access code; Creality: only the IP address;
+// Prusa: PrusaLink user + password
+static void showBrand() {
+  for (uint8_t b = 0; b < BRAND_COUNT; b++) {
+    lv_obj_set_style_bg_color(fBrandBtn[b], b == formBrand ? C_GREEN : C_PANEL2, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(fBrandBtn[b], 0), b == formBrand ? lv_color_white() : C_TEXT, 0);
+  }
+  bool row2 = formBrand != BRAND_CREALITY;
+  for (lv_obj_t* ta : { fSerial, fCode }) {
+    lv_obj_t* cap = (lv_obj_t*)lv_obj_get_user_data(ta);
+    if (row2) { lv_obj_remove_flag(ta, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(cap, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_add_flag(ta, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(cap, LV_OBJ_FLAG_HIDDEN); }
+  }
+  bool prusa = formBrand == BRAND_PRUSA;
+  lv_label_set_text((lv_obj_t*)lv_obj_get_user_data(fSerial), prusa ? "PRUSALINK USER" : "SERIAL NUMBER");
+  lv_label_set_text((lv_obj_t*)lv_obj_get_user_data(fCode), prusa ? "PASSWORD / API KEY" : "ACCESS CODE");
+  lv_textarea_set_placeholder_text(fSerial, prusa ? "maker" : "e.g. 01P00A000000000");
+  lv_textarea_set_placeholder_text(fCode, prusa ? "from the printer menu" : "8 characters");
+  lv_label_set_text(fMsg, brandHint(formBrand));
+  lv_obj_set_style_text_color(fMsg, C_DIM, 0);
+  // without the second row of fields, hint and Save move up
+  lv_obj_set_y(fMsg, row2 ? 190 : 124);
+  lv_obj_set_y(fSave, row2 ? 188 : 122);
+  buildPics();
+}
+static void brandClick(lv_event_t* e) {
+  uint8_t b = (uint8_t)(intptr_t)lv_event_get_user_data(e);
+  if (b == formBrand) return;
+  // the fields of the second row mean something else for the other maker
+  lv_textarea_set_text(fSerial, b == BRAND_PRUSA ? "maker" : "");
+  lv_textarea_set_text(fCode, "");
+  formBrand = b;
+  showBrand();
+}
 
 static void formOvDeleted(lv_event_t*) { formOv = nullptr; }
-static void taFocus(lv_event_t* e) { lv_keyboard_set_textarea(fKb, (lv_obj_t*)lv_event_get_target(e)); }
+// the keyboard appears when a field is tapped and goes away with its OK key
+static void taFocus(lv_event_t* e) {
+  ui_keyboard_attach(fKb, (lv_obj_t*)lv_event_get_target(e));
+  lv_obj_remove_flag(fKb, LV_OBJ_FLAG_HIDDEN);
+}
+static void kbDone(lv_event_t*) {
+  ui_defocus(lv_keyboard_get_textarea(fKb));
+  lv_keyboard_set_textarea(fKb, nullptr);
+  lv_obj_add_flag(fKb, LV_OBJ_FLAG_HIDDEN);
+}
 
 static lv_obj_t* field(lv_obj_t* parent, int x, int y, int w, const char* cap, const char* val, const char* ph) {
   lv_obj_t* c = ui_label(parent, F12, C_DIM, cap);
@@ -296,6 +408,7 @@ static lv_obj_t* field(lv_obj_t* parent, int x, int y, int w, const char* cap, c
   lv_obj_set_width(ta, w);
   lv_textarea_set_text(ta, val ? val : "");
   lv_obj_add_event_cb(ta, taFocus, LV_EVENT_FOCUSED, nullptr);
+  lv_obj_set_user_data(ta, c);   // caption, hidden together with the field
   return ta;
 }
 
@@ -303,29 +416,43 @@ static void formSave(lv_event_t*) {
   PrinterConfig c = {};
   strlcpy(c.name, lv_textarea_get_text(fName), sizeof(c.name));
   strlcpy(c.ip, lv_textarea_get_text(fIp), sizeof(c.ip));
-  strlcpy(c.serial, lv_textarea_get_text(fSerial), sizeof(c.serial));
-  strlcpy(c.code, lv_textarea_get_text(fCode), sizeof(c.code));
-  strlcpy(c.model, formModel, sizeof(c.model));
+  bool bambu = formBrand == BRAND_BAMBU, prusa = formBrand == BRAND_PRUSA;
+  char secret[48] = "";
+  if (bambu) {
+    strlcpy(c.serial, lv_textarea_get_text(fSerial), sizeof(c.serial));
+    strlcpy(c.code, lv_textarea_get_text(fCode), sizeof(c.code));
+  } else if (prusa) {
+    strlcpy(c.serial, lv_textarea_get_text(fSerial), sizeof(c.serial));   // PrusaLink user (empty: API key)
+    strlcpy(secret, lv_textarea_get_text(fCode), sizeof(secret));
+  }
+  // the model belongs to the maker (Creality / Prusa fill it in themselves after connecting)
+  if (formBrand == formBrandOrig) strlcpy(c.model, formModel, sizeof(c.model));
   IPAddress ip;
   const char* err = nullptr;
   if (!c.name[0]) err = "Please enter a name.";
   else if (!ip.fromString(c.ip)) err = "Please enter a valid IP address, e.g. 192.168.1.50";
-  else if (strlen(c.serial) < 8) err = "Please enter the serial number (printer screen or Bambu Handy).";
-  else if (strlen(c.code) < 6) err = "Please enter the access code (8 characters).";
+  else if (bambu && strlen(c.serial) < 8) err = "Please enter the serial number (printer screen or Bambu Handy).";
+  else if (bambu && strlen(c.code) < 6) err = "Please enter the access code (8 characters).";
+  else if (prusa && !secret[0]) err = "Please enter the PrusaLink password (or API key).";
   if (err) {
     lv_label_set_text(fMsg, err);
     lv_obj_set_style_text_color(fMsg, C_RED, 0);
     return;
   }
   if (formSlot < 0) {
-    if (printers_add(c) < 0) {
+    int slot = printers_add(c, formBrand, secret);
+    if (slot < 0) {
       lv_label_set_text(fMsg, "Maximum number of printers reached.");
       lv_obj_set_style_text_color(fMsg, C_RED, 0);
       return;
     }
+    g_art[slot] = formPic;
+    storage_save_art(slot);
     ui_toast("Printer added - connecting...");
   } else {
-    printers_update(formSlot, c);
+    printers_update(formSlot, c, formBrand, secret);
+    g_art[formSlot] = formPic;
+    storage_save_art(formSlot);
     thumb_forget(formSlot);
     ui_toast("Printer saved");
   }
@@ -338,38 +465,62 @@ void setup_printer_form(int slot, const Discovered* d) {
   if (formOv) return;
   formSlot = slot;
   PrinterConfig c = {};
+  char secret[48] = "";
+  uint8_t brand = slot >= 0 ? printer_brand(slot) : (d ? d->brand : BRAND_BAMBU);
   if (slot >= 0) {
     c = g_snapCfg[slot];
-  } else if (d) {
+    strlcpy(secret, g_slots[slot].secret, sizeof(secret));
+  } else if (d) {   // found by the network search
     const char* mn = modelName(d->model);
     strlcpy(c.name, mn[0] && strcmp(mn, d->model) ? mn : d->name, sizeof(c.name));
     strlcpy(c.ip, d->ip, sizeof(c.ip));
-    strlcpy(c.serial, d->serial, sizeof(c.serial));
+    if (brand == BRAND_BAMBU) strlcpy(c.serial, d->serial, sizeof(c.serial));
     strlcpy(c.model, d->model, sizeof(c.model));
   }
+  if (brand == BRAND_PRUSA) {   // second row: PrusaLink user + password
+    if (slot < 0) strlcpy(c.serial, "maker", sizeof(c.serial));
+    strlcpy(c.code, "", sizeof(c.code));
+  }
   strlcpy(formModel, c.model, sizeof(formModel));
+  formPic = slot >= 0 ? g_art[slot] : PIC_AUTO;
+  formBrand = formBrandOrig = brand;
   formOv = ui_overlay(slot >= 0 ? "Edit Printer" : "Add Printer", true);
   lv_obj_add_event_cb(formOv, formOvDeleted, LV_EVENT_DELETE, nullptr);
   lv_obj_t* b = ui_overlay_body(formOv);
   const int w = (SCREEN_W - 48 - 16) / 2;
-  fName = field(b, 24, 6, w, "NAME ON THE DISPLAY", c.name, "e.g. P1S");
-  fIp = field(b, 24 + w + 16, 6, w, "IP ADDRESS", c.ip, "e.g. 192.168.1.50");
-  fSerial = field(b, 24, 72, w, "SERIAL NUMBER", c.serial, "e.g. 01P00A000000000");
-  fCode = field(b, 24 + w + 16, 72, w, "ACCESS CODE", c.code, "8 characters");
-  fMsg = ui_label(b, F12, C_DIM,
-                  "Access code: printer screen > Settings > Network / WLAN. "
-                  "LAN Only mode is not needed.");
-  lv_obj_set_pos(fMsg, 24, 142);
+  // maker (fixed for a printer found by the network search)
+  lv_obj_t* mk = ui_label(b, F12, C_DIM, "MAKER");
+  lv_obj_set_pos(mk, 24, 16);
+  for (uint8_t i = 0; i < BRAND_COUNT; i++) {
+    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : brandName(i), C_TEXT, true);
+    lv_obj_set_pos(bt, 90 + i * 150, 6);
+    lv_obj_set_width(bt, 140);
+    lv_obj_add_event_cb(bt, brandClick, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+    lv_obj_set_style_opa(bt, LV_OPA_40, LV_STATE_DISABLED);
+    if (d && i != brand) lv_obj_add_state(bt, LV_STATE_DISABLED);
+    fBrandBtn[i] = bt;
+  }
+  const int Y = 54;
+  fName = field(b, 24, Y, w, "NAME ON THE DISPLAY", c.name, "e.g. P1S");
+  fIp = field(b, 24 + w + 16, Y, w, "IP ADDRESS", c.ip, "e.g. 192.168.1.50");
+  fSerial = field(b, 24, Y + 66, w, "SERIAL NUMBER", c.serial, "e.g. 01P00A000000000");
+  fCode = field(b, 24 + w + 16, Y + 66, w, "ACCESS CODE", brand == BRAND_PRUSA ? secret : c.code, "8 characters");
+  fMsg = ui_label(b, F12, C_DIM, "");
+  lv_obj_set_pos(fMsg, 24, Y + 136);
   lv_obj_set_width(fMsg, SCREEN_W - 48 - 150);
   lv_label_set_long_mode(fMsg, LV_LABEL_LONG_WRAP);
   lv_obj_t* save = ui_button(b, ICO_CHECK "  Save", C_GREEN, true);
-  lv_obj_set_pos(save, SCREEN_W - 24 - 120, 140);
+  lv_obj_set_pos(save, SCREEN_W - 24 - 120, Y + 134);
   lv_obj_set_width(save, 120);
   lv_obj_add_event_cb(save, formSave, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t* first = (d && slot < 0) ? fCode : fName;
-  fKb = ui_keyboard(b, first);
-  lv_obj_add_state(first, LV_STATE_FOCUSED);
-  lv_obj_add_event_cb(fKb, formSave, LV_EVENT_READY, nullptr);
+  fSave = save;
+  ui_textarea_autocap(fName);
+  fPicBox = ui_box(b, 24, Y + 186, SCREEN_W - 48, 120);
+  showBrand();
+  // keyboard on top of the picture row, hidden until a field is tapped
+  fKb = ui_keyboard(b, nullptr);
+  lv_obj_add_flag(fKb, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_add_event_cb(fKb, kbDone, LV_EVENT_READY, nullptr);
 }
 
 // =====================================================================

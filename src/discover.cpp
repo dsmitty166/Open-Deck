@@ -1,0 +1,213 @@
+// Network search for printers that do not announce themselves like Bambu Lab (SSDP):
+//   Creality (Creality OS): port 9999 answers as a WebSocket and sends its status
+//                           (host name, model code, serial number)
+//   Prusa (PrusaLink):      port 80, /api/version answers with JSON or asks for a
+//                           Digest login with the realm "Printer API"
+// Only while the add-printer sheet is open (g_discoverFast), over and over: all addresses
+// of the home network (/24) are tried with non-blocking connects on both ports, a few at a
+// time; every open port is checked right away, so printers show up during the search.
+// Printers in WiFi power save answer the very first contact late (address lookup); from
+// the second round on they answer at once.
+#include "model.h"
+#include <WiFi.h>
+#include <ArduinoJson.h>
+#include <lwip/sockets.h>
+#include <freertos/idf_additions.h>
+#include <mbedtls/base64.h>
+#include <esp_random.h>
+#include <esp_heap_caps.h>
+
+static void checkCreality(const char* ip);
+static void checkPrusa(const char* ip);
+
+// One round over the /24 network: ports 9999 (Creality) and 80 (Prusa) of a few hosts at a
+// time (lwIP has only 16 sockets, the printer connections use some of them).
+static void scanRound() {
+  IPAddress me = WiFi.localIP();
+  const int HOSTS = 5;                       // 5 hosts x 2 ports = 10 sockets
+  static const uint16_t PORTS[2] = { 9999, 80 };
+  int h = 1;
+  while (h < 255 && g_discoverFast && WiFi.status() == WL_CONNECTED) {
+    int fds[HOSTS * 2];
+    uint8_t host[HOSTS * 2];
+    uint16_t port[HOSTS * 2];
+    int n = 0;
+    for (; h < 255 && n < HOSTS * 2; h++) {
+      if (h == me[3]) continue;
+      bool ok = true;
+      for (uint16_t pt : PORTS) {
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s < 0) { ok = false; break; }
+        fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+        sockaddr_in a = {};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(pt);
+        a.sin_addr.s_addr = (uint32_t)IPAddress(me[0], me[1], me[2], h);
+        connect(s, (sockaddr*)&a, sizeof(a));
+        fds[n] = s;
+        host[n] = h;
+        port[n] = pt;
+        n++;
+      }
+      if (!ok) break;   // no free socket right now: the rest in the next group
+    }
+    if (!n) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+    uint32_t t0 = millis();
+    bool done[HOSTS * 2] = {}, open[HOSTS * 2] = {};
+    while (millis() - t0 < 900) {
+      fd_set wf;
+      FD_ZERO(&wf);
+      int mx = -1;
+      for (int k = 0; k < n; k++)
+        if (!done[k]) { FD_SET(fds[k], &wf); mx = max(mx, fds[k]); }
+      if (mx < 0) break;
+      timeval tv = { 0, 50000 };
+      if (select(mx + 1, nullptr, &wf, nullptr, &tv) <= 0) continue;
+      for (int k = 0; k < n; k++) {
+        if (done[k] || !FD_ISSET(fds[k], &wf)) continue;
+        done[k] = true;
+        int err = 0;
+        socklen_t el = sizeof(err);
+        getsockopt(fds[k], SOL_SOCKET, SO_ERROR, &err, &el);
+        open[k] = !err;
+      }
+    }
+    for (int k = 0; k < n; k++) close(fds[k]);
+    for (int k = 0; k < n; k++) {
+      if (!open[k]) continue;
+      char ip[16];
+      snprintf(ip, sizeof(ip), "%u.%u.%u.%u", me[0], me[1], me[2], host[k]);
+      if (port[k] == 9999) checkCreality(ip);
+      else checkPrusa(ip);
+    }
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+}
+
+static void addFound(const Discovered& d) {
+  LOCK();
+  int idx = -1;
+  for (uint8_t i = 0; i < g_discCount; i++)
+    if (!strcmp(g_disc[i].ip, d.ip)) { idx = i; break; }
+  if (idx < 0 && g_discCount < MAX_DISCOVERED) idx = g_discCount++;
+  if (idx >= 0) g_disc[idx] = d;
+  UNLOCK();
+}
+
+// Creality: WebSocket handshake on 9999, then the first status message
+static void checkCreality(const char* ip) {
+  WiFiClient c;
+  if (!c.connect(ip, 9999, 1000)) return;
+  uint8_t rnd[16];
+  for (int k = 0; k < 16; k += 4) { uint32_t r = esp_random(); memcpy(rnd + k, &r, 4); }
+  char key[32];
+  size_t kl = 0;
+  mbedtls_base64_encode((unsigned char*)key, sizeof(key), &kl, rnd, 16);
+  key[kl] = 0;
+  c.printf("GET / HTTP/1.1\r\nHost: %s:9999\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+           "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: wsslicer\r\n\r\n", ip, key);
+  // ask for the full status: masked text frame
+  const char* req = "{\"method\":\"get\",\"params\":{\"ReqPrinterPara\":1}}";
+  size_t rl = strlen(req);
+  uint8_t fr[80] = { 0x81, (uint8_t)(0x80 | rl), 1, 2, 3, 4 };
+  for (size_t k = 0; k < rl; k++) fr[6 + k] = req[k] ^ fr[2 + (k & 3)];
+  // collect the answer: header, then frames (buffer in PSRAM: internal RAM is scarce)
+  const size_t BUFN = 12288;
+  char* buf = (char*)heap_caps_malloc(BUFN, MALLOC_CAP_SPIRAM);
+  if (!buf) { Serial.println("[search] no memory"); c.stop(); return; }
+  buf[0] = 0;
+  struct Free { char* p; ~Free() { free(p); } } autoFree{ buf };
+  size_t n = 0;
+  bool sent = false;
+  uint32_t t0 = millis(), seen = 0;
+  while (millis() - t0 < 2500 && n < BUFN - 1) {
+    if (seen && millis() - seen > 400) break;   // the status message has had time to arrive completely
+    int av = c.available();
+    if (av <= 0) { if (!c.connected()) break; delay(10); continue; }
+    int r = c.read((uint8_t*)buf + n, min((size_t)av, BUFN - 1 - n));
+    if (r > 0) n += r;
+    buf[n] = 0;
+    if (!sent && strstr(buf, "\r\n\r\n")) {
+      if (!strstr(buf, " 101")) { c.stop(); return; }   // not a WebSocket (other device)
+      c.write(fr, 6 + rl);
+      sent = true;
+    }
+    if (sent && !seen && strstr(buf, "\"hostname\"")) seen = millis();
+  }
+  c.stop();
+  char* json = strstr(buf, "\r\n\r\n");
+  if (!json || !sent) return;   // not a WebSocket: another device on that port
+  // the status frame: first '{' after the header up to its end
+  // several messages in a row (small updates first): use the one that tells the host name.
+  // Every '{' is tried as a start; nested objects simply do not have the key.
+  JsonDocument doc;
+  bool ok = false;
+  for (char* p = strchr(json + 4, '{'); p && !ok; p = strchr(p + 1, '{')) {
+    if (deserializeJson(doc, (const char*)p)) continue;
+    ok = !doc["hostname"].isNull() && !doc["model"].isNull();
+  }
+  if (!ok) {
+    Serial.printf("[search] %s:9999 answered without a printer status\n", ip);
+    return;
+  }
+  Discovered d = {};
+  d.brand = BRAND_CREALITY;
+  strlcpy(d.ip, ip, sizeof(d.ip));
+  strlcpy(d.model, doc["model"] | "", sizeof(d.model));
+  strlcpy(d.name, doc["hostname"] | "Creality", sizeof(d.name));
+  strlcpy(d.serial, doc["deviceSn"] | "", sizeof(d.serial));
+  d.seen = millis();
+  addFound(d);
+  Serial.printf("[search] Creality %s (%s) at %s\n", d.name, d.model, ip);
+}
+
+// Prusa: /api/version, without a login it answers 401 + Digest realm "Printer API"
+static void checkPrusa(const char* ip) {
+  WiFiClient c;
+  if (!c.connect(ip, 80, 1000)) return;
+  c.printf("GET /api/version HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", ip);
+  char buf[1024];
+  size_t n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 2000 && n < sizeof(buf) - 1) {
+    int av = c.available();
+    if (av <= 0) { if (!c.connected()) break; delay(10); continue; }
+    int r = c.read((uint8_t*)buf + n, min((size_t)av, sizeof(buf) - 1 - n));
+    if (r > 0) n += r;
+  }
+  c.stop();
+  buf[n] = 0;
+  bool prusa = strcasestr(buf, "PrusaLink") || strcasestr(buf, "realm=\"Printer API\"") ||
+               (strstr(buf, " 401") && strcasestr(buf, "Digest") && strcasestr(buf, "Printer"));
+  if (!prusa) return;
+  Discovered d = {};
+  d.brand = BRAND_PRUSA;
+  strlcpy(d.ip, ip, sizeof(d.ip));
+  strlcpy(d.name, "Prusa", sizeof(d.name));
+  // without a login there is no model; the host name often tells it ("prusa-mk4")
+  d.seen = millis();
+  addFound(d);
+  Serial.printf("[search] Prusa (PrusaLink) at %s\n", ip);
+}
+
+static void discoverTask(void*) {
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    if (!g_discoverFast || WiFi.status() != WL_CONNECTED) continue;
+    uint32_t t0 = millis();
+    scanRound();   // repeats as long as the add-printer sheet is open
+    Serial.printf("[search] network round took %lu ms\n", (unsigned long)(millis() - t0));
+  }
+}
+
+// check one address right away (serial command "check <ip>")
+void discover_check(const char* ip) {
+  checkCreality(ip);
+  checkPrusa(ip);
+  Serial.printf("[search] check of %s done\n", ip);
+}
+
+void discover_start() {
+  if (xTaskCreatePinnedToCoreWithCaps(discoverTask, "search", 8192, nullptr, 1, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS)
+    xTaskCreatePinnedToCore(discoverTask, "search", 8192, nullptr, 1, nullptr, 0);
+}

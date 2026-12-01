@@ -577,8 +577,10 @@ static void netTask(void*) {
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) {
       if (udpUp) { udpBc.stop(); udpMc.stop(); udpUp = false; }
-      for (uint8_t i = 0; i < MAX_PRINTERS; i++)
+      for (uint8_t i = 0; i < MAX_PRINTERS; i++) {
         if (conns[i].tls) closeConn(i, CONN_OFFLINE);
+        if (g_slots[i].used && g_slots[i].brand == BRAND_CREALITY) cr_close(i, CONN_OFFLINE);
+      }
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
@@ -597,19 +599,26 @@ static void netTask(void*) {
       Conn& c = conns[i];
       PrinterConfig pc;
       bool used;
-      uint8_t gen;
+      uint8_t gen, brand;
       LOCK();
       used = g_slots[i].used;
       gen = g_slots[i].gen;
+      brand = g_slots[i].brand;
       pc = g_slots[i].cfg;
       UNLOCK();
       if (gen != c.gen) {   // added, changed or removed
         if (c.tls) closeConn(i, used ? CONN_CONNECTING : CONN_NONE);
+        cr_reset(i);
         c.gen = gen;
         c.retryMs = 0;
         c.lastJob = ST_UNKNOWN;
       }
       if (!used) continue;
+      if (brand == BRAND_CREALITY) {
+        cr_tick(i, pc);
+        continue;
+      }
+      if (brand == BRAND_PRUSA) continue;   // prusa.cpp has its own task
       if (c.mqtt && c.tls) {
         pump(i);
       } else if (millis() - c.lastAttempt >= c.retryMs) {
@@ -620,6 +629,11 @@ static void netTask(void*) {
 
     Cmd cmd;
     while (xQueueReceive(cmdQ, &cmd, 0) == pdTRUE) {
+      if (cmd.slot < MAX_PRINTERS && g_slots[cmd.slot].brand == BRAND_CREALITY) {
+        bool ok = cr_command(cmd.slot, cmd.json);
+        Serial.printf("[%u] Creality command %s: %s\n", cmd.slot, ok ? "sent" : "FAILED", cmd.json);
+        continue;
+      }
       Conn& c = conns[cmd.slot];
       if (cmd.slot < MAX_PRINTERS && c.mqtt && c.tls) {
         PrinterConfig pc;

@@ -84,8 +84,26 @@ void ui_overlay_close(lv_obj_t* ov) {
 }
 
 // ---------------------------------------------------------------------
+// Only one field is focused at a time. LVGL does this by itself only for fields that were
+// tapped one after the other, not for a field focused from code.
+static lv_obj_t* focusedTa = nullptr;
+static void taFocusTrack(lv_event_t* e) {
+  lv_obj_t* t = (lv_obj_t*)lv_event_get_target(e);
+  lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_FOCUSED) {
+    lv_obj_t* prev = focusedTa;
+    focusedTa = t;
+    if (prev && prev != t) ui_defocus(prev);
+  } else if ((code == LV_EVENT_DEFOCUSED || code == LV_EVENT_DELETE) && focusedTa == t) {
+    focusedTa = nullptr;
+  }
+}
+
 lv_obj_t* ui_textarea(lv_obj_t* parent, const char* placeholder, bool password) {
   lv_obj_t* ta = lv_textarea_create(parent);
+  lv_obj_add_event_cb(ta, taFocusTrack, LV_EVENT_FOCUSED, nullptr);
+  lv_obj_add_event_cb(ta, taFocusTrack, LV_EVENT_DEFOCUSED, nullptr);
+  lv_obj_add_event_cb(ta, taFocusTrack, LV_EVENT_DELETE, nullptr);
   lv_textarea_set_one_line(ta, true);
   lv_textarea_set_placeholder_text(ta, placeholder);
   lv_textarea_set_password_mode(ta, password);
@@ -99,8 +117,29 @@ lv_obj_t* ui_textarea(lv_obj_t* parent, const char* placeholder, bool password) 
   lv_obj_set_style_radius(ta, 8, 0);
   lv_obj_set_style_pad_ver(ta, 10, 0);
   lv_obj_set_style_text_color(ta, C_FAINT, LV_PART_TEXTAREA_PLACEHOLDER);
-  lv_obj_set_style_bg_color(ta, C_GREEN, LV_PART_CURSOR);
+  // cursor: blinking green bar (the theme's cursor is dark and invisible on the dark field).
+  // Tapping into the text moves the cursor there (LVGL's cursor_click_pos, on by default).
+  lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+  lv_obj_set_style_border_side(ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR | LV_STATE_FOCUSED);
+  lv_obj_set_style_border_width(ta, 2, LV_PART_CURSOR | LV_STATE_FOCUSED);
+  lv_obj_set_style_border_color(ta, C_GREEN, LV_PART_CURSOR | LV_STATE_FOCUSED);
+  lv_obj_set_style_border_opa(ta, LV_OPA_COVER, LV_PART_CURSOR | LV_STATE_FOCUSED);
+  lv_obj_set_style_anim_duration(ta, 500, LV_PART_CURSOR | LV_STATE_FOCUSED);
+  lv_textarea_set_cursor_click_pos(ta, true);
   return ta;
+}
+
+// Name fields: the first letter is typed in upper case, then the keyboard switches back to
+// lower case by itself (like on a phone). Not for passwords, codes, serials, addresses.
+void ui_textarea_autocap(lv_obj_t* ta) { lv_obj_add_flag(ta, LV_OBJ_FLAG_USER_1); }
+
+// Focus a field from code (as if it was tapped): green frame + blinking cursor at the end
+void ui_focus(lv_obj_t* ta) {
+  lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
+  lv_obj_send_event(ta, LV_EVENT_FOCUSED, nullptr);
+}
+void ui_defocus(lv_obj_t* ta) {
+  if (ta && lv_obj_has_state(ta, LV_STATE_FOCUSED)) lv_obj_send_event(ta, LV_EVENT_DEFOCUSED, nullptr);
 }
 
 // ---------------------------------------------------------------------
@@ -151,6 +190,17 @@ static const lv_buttonmatrix_ctrl_t CTRL_SP[] = {
   KS, KS, KS, KS, KS, KS, KS, KS, KS, KB,
   KMODE, KS, KS, KSPACE, KS, KOK };
 
+// Shift like on a phone: one tap = the next letter in upper case, double tap = caps lock.
+static bool     capsLock = false;
+static uint32_t lastShift = 0;
+
+// upper case for the first letter of a name field
+static void autoCap(lv_obj_t* kb, lv_obj_t* ta) {
+  if (!ta || capsLock || !lv_obj_has_flag(ta, LV_OBJ_FLAG_USER_1)) return;
+  if (lv_keyboard_get_mode(kb) == LV_KEYBOARD_MODE_SPECIAL) return;
+  if (lv_textarea_get_cursor_pos(ta) == 0) lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_UPPER);
+}
+
 static void kbEvent(lv_event_t* e) {
   lv_obj_t* kb = (lv_obj_t*)lv_event_get_target(e);
   uint32_t id = lv_buttonmatrix_get_selected_button(kb);
@@ -160,16 +210,40 @@ static void kbEvent(lv_event_t* e) {
   lv_obj_t* ta = lv_keyboard_get_textarea(kb);
   lv_keyboard_mode_t mode = lv_keyboard_get_mode(kb);
   if (!strcmp(t, "#+=")) { lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_SPECIAL); return; }
-  if (!strcmp(t, "abc")) { lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER); return; }
+  if (!strcmp(t, "abc")) { lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER); autoCap(kb, ta); return; }
   if (!strcmp(t, LV_SYMBOL_UP)) {
-    lv_keyboard_set_mode(kb, mode == LV_KEYBOARD_MODE_TEXT_UPPER ? LV_KEYBOARD_MODE_TEXT_LOWER
-                                                                  : LV_KEYBOARD_MODE_TEXT_UPPER);
+    uint32_t now = millis();
+    if (mode == LV_KEYBOARD_MODE_TEXT_UPPER && !capsLock && now - lastShift < 450) {
+      capsLock = true;                                   // double tap: stays upper case
+    } else if (mode == LV_KEYBOARD_MODE_TEXT_UPPER) {
+      capsLock = false;
+      lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    } else {
+      capsLock = false;
+      lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_UPPER);
+    }
+    lastShift = now;
     return;
   }
   if (!strcmp(t, LV_SYMBOL_OK)) { lv_obj_send_event(kb, LV_EVENT_READY, nullptr); return; }
   if (!ta) return;
-  if (!strcmp(t, LV_SYMBOL_BACKSPACE)) { lv_textarea_delete_char(ta); return; }
+  if (!strcmp(t, LV_SYMBOL_BACKSPACE)) {
+    lv_textarea_delete_char(ta);
+    autoCap(kb, ta);
+    return;
+  }
   lv_textarea_add_text(ta, t);
+  // after one upper-case letter back to lower case (unless caps lock)
+  if (mode == LV_KEYBOARD_MODE_TEXT_UPPER && !capsLock && isalpha((unsigned char)t[0]))
+    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+}
+
+// connect the keyboard to a (new) field; starts in lower case, upper case for an empty name
+void ui_keyboard_attach(lv_obj_t* kb, lv_obj_t* ta) {
+  lv_keyboard_set_textarea(kb, ta);
+  capsLock = false;
+  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+  autoCap(kb, ta);
 }
 
 lv_obj_t* ui_keyboard(lv_obj_t* parent, lv_obj_t* ta) {
@@ -199,7 +273,8 @@ lv_obj_t* ui_keyboard(lv_obj_t* parent, lv_obj_t* ta) {
   lv_obj_set_style_bg_color(kb, C_PANEL, LV_PART_ITEMS | LV_STATE_CHECKED);
   lv_obj_set_style_text_color(kb, C_TEXT, LV_PART_ITEMS | LV_STATE_CHECKED);
   lv_obj_set_style_bg_color(kb, C_GREEN, LV_PART_ITEMS | LV_STATE_PRESSED);
-  if (ta) lv_keyboard_set_textarea(kb, ta);
+  if (ta) ui_keyboard_attach(kb, ta);
+  else lv_keyboard_set_textarea(kb, nullptr);
   return kb;
 }
 
@@ -221,22 +296,31 @@ void ui_toast(const char* text) {
 //  Confirm dialog
 // ---------------------------------------------------------------------
 struct ConfirmCtx {
-  ui_cb_t cb;
+  ui_cb_t cb, cancelCb;
   void*   user;
   lv_obj_t* bg;
+  bool    done;
 };
 
 static void confirmBtn(lv_event_t* e) {
   ConfirmCtx* c = (ConfirmCtx*)lv_event_get_user_data(e);
+  if (c->done) return;   // a second tap before the dialog is gone
+  c->done = true;
   lv_obj_t* btn = (lv_obj_t*)lv_event_get_target(e);
   bool ok = lv_obj_get_user_data(btn) != nullptr;
   if (ok && c->cb) c->cb(c->user);
+  if (!ok && c->cancelCb) c->cancelCb(c->user);
   lv_obj_delete_async(c->bg);
 }
 static void confirmFree(lv_event_t* e) { delete (ConfirmCtx*)lv_event_get_user_data(e); }
 
 void ui_confirm(const char* title, const char* text, const char* ok, lv_color_t okCol, ui_cb_t cb, void* user) {
-  ConfirmCtx* c = new ConfirmCtx{ cb, user, nullptr };
+  ui_confirm2(title, text, ok, okCol, cb, nullptr, user);
+}
+
+void ui_confirm2(const char* title, const char* text, const char* ok, lv_color_t okCol, ui_cb_t cb, ui_cb_t cancelCb,
+                 void* user) {
+  ConfirmCtx* c = new ConfirmCtx{ cb, cancelCb, user, nullptr, false };
   lv_obj_t* bg = ui_box(lv_layer_top(), 0, 0, SCREEN_W, SCREEN_H);
   c->bg = bg;
   lv_obj_add_flag(bg, LV_OBJ_FLAG_CLICKABLE);

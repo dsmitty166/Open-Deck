@@ -13,6 +13,7 @@
 #include <ArduinoOTA.h>
 #include <FFat.h>
 #include <esp_heap_caps.h>
+#include <esp_core_dump.h>
 #include "ui.h"
 
 #include <mbedtls/platform.h>
@@ -27,6 +28,31 @@ static void* tlsCalloc(size_t n, size_t size) {
   return p;
 }
 static void tlsFree(void* p) { heap_caps_free(p); }
+
+// Why the last start happened. After a crash the ESP32 keeps a core dump in flash; its
+// summary (task, program counter, backtrace) is printed here for bug reports.
+// Decode addresses: xtensa-esp32s3-elf-addr2line -pfiaC -e firmware.elf <addresses>
+static void reportLastCrash() {
+  static const char* const R[] = { "unknown", "power on", "external pin", "software restart", "crash (panic)",
+                                   "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep",
+                                   "brownout (power supply too weak)", "SDIO", "USB", "JTAG", "eFuse",
+                                   "power glitch", "CPU lockup" };
+  esp_reset_reason_t r = esp_reset_reason();
+  Serial.printf("Last reset: %s\n", (unsigned)r < sizeof(R) / sizeof(R[0]) ? R[r] : "?");
+  if (r != ESP_RST_PANIC && r != ESP_RST_INT_WDT && r != ESP_RST_TASK_WDT && r != ESP_RST_WDT) return;
+  esp_core_dump_summary_t* s = (esp_core_dump_summary_t*)malloc(sizeof(esp_core_dump_summary_t));
+  if (s && esp_core_dump_get_summary(s) == ESP_OK) {
+    Serial.printf("Crash in task '%s' at 0x%08lx, backtrace:", s->exc_task, (unsigned long)s->exc_pc);
+    for (uint32_t i = 0; i < s->exc_bt_info.depth; i++) Serial.printf(" 0x%08lx", (unsigned long)s->exc_bt_info.bt[i]);
+    Serial.println(s->exc_bt_info.corrupted ? " (corrupted)" : "");
+  }
+  free(s);
+}
+
+// The UI runs in Arduino's loop task. Its default stack (8 KB) was too small: font
+// rendering (TrueType rasterizer) plus deeply nested LVGL calls used ~6.5 KB at idle and
+// overflowed while sheets with lists or keyboards were opened -> restart.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 static lv_obj_t* otaBox = nullptr;
 static lv_obj_t* otaLbl = nullptr;
@@ -63,15 +89,18 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println("\nOpen Deck " FW_VERSION);
+  reportLastCrash();
   mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
 
   storage_load();
+  theme_apply(g_set.theme);   // colors of the selected look, before anything is drawn
   if (g_demo) demo_setup();   // test mode: made-up printers in RAM, nothing saved
   history_init();
   if (!FFat.begin(true)) Serial.println("FFat mount failed");
 
   Serial.printf("Free internal at start %u\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   board_init();
+  sd_mount();
   Serial.printf("Free internal after display %u\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   fonts_init();
   ui_init();
@@ -111,6 +140,8 @@ void setup() {
   configTzTime(g_set.tz, NTP_SERVER);
 
   net_start();
+  prusa_start();
+  discover_start();
   thumb_start();
   Serial.printf("Free internal %u, PSRAM %u\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -120,19 +151,20 @@ void loop() {
   static uint32_t lastTick = 0;
   static bool otaUp = false;
   lv_timer_handler();
+  serial_cmd_poll();   // screenshots / navigation over USB (tools/screenshot.py)
   if (millis() - lastTick >= 200) {
     lastTick = millis();
     ui_tick();
   }
   static uint32_t lastDemo = 0;
-  if (g_demo && millis() - lastDemo >= 5000) { lastDemo = millis(); demo_tick(); }
+  if (g_demo && !demo_held() && millis() - lastDemo >= 5000) { lastDemo = millis(); demo_tick(); }
   static uint32_t lastSync = 0;
   if (millis() - lastSync >= 10000) {   // display sync diagnostics
     lastSync = millis();
     int32_t b, mn, mx;
     board_sync_info(b, mn, mx);
-    Serial.printf("[display] sync base %ld, range %ld..%ld cycles, corrections %lu\n", (long)b, (long)mn, (long)mx,
-                  (unsigned long)board_resync_count());
+    Serial.printf("[display] sync base %ld, range %ld..%ld cycles, corrections %lu, UI stack free %u\n", (long)b,
+                  (long)mn, (long)mx, (unsigned long)board_resync_count(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
   }
   if (WiFi.status() == WL_CONNECTED) {
     if (!otaUp) { otaSetup(); otaUp = true; }

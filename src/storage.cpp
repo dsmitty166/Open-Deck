@@ -14,6 +14,7 @@ volatile bool g_discoverFast = false;
 volatile bool g_ipChanged = false;
 Settings     g_set;
 uint32_t     g_ack[MAX_PRINTERS];
+uint8_t      g_art[MAX_PRINTERS];
 bool         g_demo = false;
 
 static Preferences prefs;
@@ -32,6 +33,12 @@ void storage_load() {
   g_set.saverMin = prefs.getUChar("saver", 5);
   g_set.finishKeepMin = prefs.getUShort("keep", 60);
   if (!prefs.isKey("app") || !prefs.getString("app", g_set.appName, sizeof(g_set.appName))) strlcpy(g_set.appName, DEFAULT_APP_NAME, sizeof(g_set.appName));
+  g_set.theme = prefs.isKey("theme") ? prefs.getUChar("theme", 0) : 0;
+  g_set.bright = prefs.isKey("bright") ? prefs.getUChar("bright", 100) : 100;
+  g_set.nightMode = prefs.isKey("nmode") ? prefs.getUChar("nmode", 0) : 0;
+  g_set.nightFrom = prefs.isKey("nfrom") ? prefs.getUChar("nfrom", 22) : 22;
+  g_set.nightTo = prefs.isKey("nto") ? prefs.getUChar("nto", 7) : 7;
+  if (!prefs.isKey("sbg") || !prefs.getString("sbg", g_set.saverBg, sizeof(g_set.saverBg))) g_set.saverBg[0] = 0;
 
   for (uint8_t i = 0; i < MAX_PRINTERS; i++) {
     char k[4];
@@ -41,6 +48,14 @@ void storage_load() {
     char ak[6];
     snprintf(ak, sizeof(ak), "a%u", i);
     g_ack[i] = prefs.isKey(ak) ? prefs.getULong(ak, 0) : 0;
+    ak[0] = 'g';   // "g<slot>": chosen picture
+    g_art[i] = prefs.isKey(ak) ? prefs.getUChar(ak, 0) : 0;
+    ak[0] = 'k';   // "k<slot>": maker (missing = Bambu Lab, as before)
+    g_slots[i].brand = prefs.isKey(ak) ? prefs.getUChar(ak, 0) : BRAND_BAMBU;
+    if (g_slots[i].brand >= BRAND_COUNT) g_slots[i].brand = BRAND_BAMBU;
+    ak[0] = 'w';   // "w<slot>": PrusaLink password
+    g_slots[i].secret[0] = 0;
+    if (prefs.isKey(ak)) prefs.getString(ak, g_slots[i].secret, sizeof(g_slots[i].secret));
     // printers added with the network name ("3DP-32X-338"): use the model name instead
     PrinterConfig& c = g_slots[i].cfg;
     const char* mn = modelName(c.model);
@@ -93,6 +108,7 @@ bool storage_check_order() {
 }
 
 void storage_save_wifi() {
+  backup_mark();
   if (g_demo) return;   // demo: never overwrite the real settings
   prefs.putString("ssid", g_set.ssid);
   prefs.putString("pass", g_set.pass);
@@ -100,32 +116,65 @@ void storage_save_wifi() {
 }
 
 void storage_save_settings() {
+  backup_mark();
   if (g_demo) return;   // demo: never overwrite the real settings
   prefs.putString("tz", g_set.tz);
   prefs.putUChar("saver", g_set.saverMin);
   prefs.putUShort("keep", g_set.finishKeepMin);
   prefs.putString("app", g_set.appName);
+  // only write what changed: NVS space is small and shared with WiFi
+  auto putU8 = [](const char* k, uint8_t v) { if (!prefs.isKey(k) || prefs.getUChar(k, 0) != v) prefs.putUChar(k, v); };
+  putU8("theme", g_set.theme);
+  putU8("bright", g_set.bright);
+  putU8("nmode", g_set.nightMode);
+  putU8("nfrom", g_set.nightFrom);
+  putU8("nto", g_set.nightTo);
+  if (!prefs.isKey("sbg") || prefs.getString("sbg", "") != String(g_set.saverBg)) prefs.putString("sbg", g_set.saverBg);
   board_resync();
 }
 
 void storage_save_printer(uint8_t slot) {
+  backup_mark();
   if (g_demo) return;   // demo: never overwrite the real settings
   char k[4];
   keyFor(slot, k);
   PrinterConfig c;
+  uint8_t brand;
+  char secret[48];
   LOCK();
   c = g_slots[slot].cfg;
+  brand = g_slots[slot].brand;
+  strlcpy(secret, g_slots[slot].secret, sizeof(secret));
   UNLOCK();
   prefs.putBytes(k, &c, sizeof(c));
+  char bk[6];
+  snprintf(bk, sizeof(bk), "k%u", slot);
+  if (brand != BRAND_BAMBU) prefs.putUChar(bk, brand);
+  else if (prefs.isKey(bk)) prefs.remove(bk);
+  bk[0] = 'w';
+  if (secret[0]) prefs.putString(bk, secret);
+  else if (prefs.isKey(bk)) prefs.remove(bk);
   board_resync();
 }
 
 void storage_delete_printer(uint8_t slot) {
   if (g_demo) return;   // demo: never overwrite the real settings
-  char k[4];
+  char k[6];
   keyFor(slot, k);
   prefs.remove(k);
+  snprintf(k, sizeof(k), "k%u", slot);
+  if (prefs.isKey(k)) prefs.remove(k);
+  k[0] = 'w';
+  if (prefs.isKey(k)) prefs.remove(k);
   board_resync();
+}
+
+const char* brandName(uint8_t b) {
+  switch (b) {
+    case BRAND_CREALITY: return "Creality";
+    case BRAND_PRUSA:    return "Prusa";
+    default:             return "Bambu Lab";
+  }
 }
 
 void storage_set_demo(bool on) { prefs.putBool("demo", on); }
@@ -138,14 +187,25 @@ void storage_save_ack(uint8_t slot) {
   board_resync();
 }
 
+void storage_save_art(uint8_t slot) {
+  backup_mark();
+  if (g_demo) return;
+  char k[6];
+  snprintf(k, sizeof(k), "g%u", slot);
+  if (g_art[slot]) prefs.putUChar(k, g_art[slot]);
+  else if (prefs.isKey(k)) prefs.remove(k);
+  board_resync();
+}
+
 void storage_save_order() {
+  backup_mark();
   if (g_demo) return;   // demo: never overwrite the real settings
   storage_check_order();   // never store a broken list
   prefs.putBytes("order", g_order, g_orderCount);
   board_resync();
 }
 
-int printers_add(const PrinterConfig& c) {
+int printers_add(const PrinterConfig& c, uint8_t brand, const char* secret) {
   int slot = -1;
   LOCK();
   for (uint8_t i = 0; i < MAX_PRINTERS; i++) {
@@ -153,6 +213,8 @@ int printers_add(const PrinterConfig& c) {
   }
   if (slot >= 0) {
     g_slots[slot].cfg = c;
+    g_slots[slot].brand = brand;
+    strlcpy(g_slots[slot].secret, secret ? secret : "", sizeof(g_slots[slot].secret));
     g_slots[slot].gen++;
     g_slots[slot].used = true;
     g_state[slot] = PrinterState();
@@ -163,15 +225,20 @@ int printers_add(const PrinterConfig& c) {
   return slot;
 }
 
-void printers_update(uint8_t slot, const PrinterConfig& c) {
+void printers_update(uint8_t slot, const PrinterConfig& c, uint8_t brand, const char* secret) {
   LOCK();
   g_slots[slot].cfg = c;
+  strlcpy(g_slots[slot].secret, secret ? secret : "", sizeof(g_slots[slot].secret));
+  if (g_slots[slot].brand != brand) g_state[slot] = PrinterState();   // other protocol: start fresh
+  g_slots[slot].brand = brand;
   g_slots[slot].gen++;
   UNLOCK();
   storage_save_printer(slot);
 }
 
-void printers_remove(uint8_t slot) {
+void printers_remove(uint8_t slot, const char* why) {
+  // logged so that a printer that "disappears" can be traced back (bug report from the field)
+  Serial.printf("[storage] printer slot %u (%s) removed by: %s\n", slot, g_slots[slot].cfg.name, why ? why : "?");
   LOCK();
   g_slots[slot].used = false;
   g_slots[slot].gen++;
@@ -183,6 +250,8 @@ void printers_remove(uint8_t slot) {
   UNLOCK();
   storage_delete_printer(slot);
   storage_save_order();
+  g_art[slot] = 0;
+  storage_save_art(slot);
   thumb_forget(slot);
 }
 
@@ -206,6 +275,9 @@ const char* modelName(const char* code) {
     { "BL-P001", "X1 Carbon" }, { "BL-P002", "X1" }, { "C13", "X1E" },
     { "C11", "P1P" }, { "C12", "P1S" }, { "N1", "A1 mini" }, { "N2S", "A1" },
     { "O1D", "H2D" }, { "O1S", "H2S" }, { "N10", "H3C" },
+    // Creality board codes (the K1 family reports its name directly, e.g. "K1C")
+    { "F022", "SparkX i7" }, { "F021", "K2" }, { "F012", "K2 Pro" }, { "F008", "K2 Plus" }, { "F018", "Hi" },
+    { "F005", "Ender-3 V3 KE" }, { "F002", "Ender-3 V3 Plus" }, { "F001", "Ender-3 V3" },
   };
   if (!code || !code[0]) return "";
   for (auto& m : MAP)

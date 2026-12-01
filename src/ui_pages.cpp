@@ -223,16 +223,61 @@ static void histDelete(lv_event_t*) {
   for (auto& d : histImg) { if (d.data) free((void*)d.data); memset(&d, 0, sizeof(d)); }
 }
 
+// statistics over the whole history: prints, success rate, print time; per printer
+static void historyStats(lv_obj_t* parent) {
+  File f = FFat.open(HIST_FILE, FILE_READ);
+  if (!f) return;
+  struct P { char name[32]; uint16_t n, ok; uint32_t sec; } per[MAX_PRINTERS + 4] = {};
+  int np = 0, total = 0, ok = 0;
+  uint32_t sec = 0;
+  HistRec r;
+  while (f.read((uint8_t*)&r, sizeof(r)) == sizeof(r)) {
+    uint32_t d = (r.start && r.end > r.start && r.end - r.start < 14 * 86400) ? r.end - r.start : 0;
+    total++;
+    if (!r.result) ok++;
+    sec += d;
+    int k = 0;
+    while (k < np && strcmp(per[k].name, r.printer)) k++;
+    if (k == np && np < (int)(sizeof(per) / sizeof(per[0]))) { strlcpy(per[np].name, r.printer, sizeof(per[np].name)); np++; }
+    if (k < np) { per[k].n++; if (!r.result) per[k].ok++; per[k].sec += d; }
+  }
+  f.close();
+  if (!total) return;
+  lv_obj_t* box = ui_panel(parent, 12, 8, CONTENT_W - 24 - 182, 58);
+  lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+  char b[160];
+  snprintf(b, sizeof(b), ICO_BAR_CHART "  %d prints   \xC2\xB7   %d %% successful   \xC2\xB7   %lu h %02lu min printing", total,
+           ok * 100 / total, (unsigned long)(sec / 3600), (unsigned long)(sec % 3600 / 60));
+  lv_obj_t* l = ui_label(box, S14, C_TEXT, b);
+  lv_obj_set_pos(l, 12, 8);
+  // per printer, most print time first
+  for (int i = 0; i < np; i++)
+    for (int j = i + 1; j < np; j++)
+      if (per[j].sec > per[i].sec) { P t = per[i]; per[i] = per[j]; per[j] = t; }
+  b[0] = 0;
+  for (int i = 0; i < np && i < 5; i++) {
+    char t[64];
+    snprintf(t, sizeof(t), "%s%s %lu h (%u)", i ? "   \xC2\xB7   " : "", per[i].name, (unsigned long)(per[i].sec / 3600),
+             per[i].n);
+    strlcat(b, t, sizeof(b));
+  }
+  l = ui_label(box, F12, C_DIM, b);
+  lv_obj_set_pos(l, 12, 32);
+  lv_obj_set_width(l, CONTENT_W - 24 - 182 - 24);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+}
+
 void page_history_build(lv_obj_t* parent) {
   lv_obj_t* clr = ui_button(parent, ICO_DELETE " Clear history", C_TEXT, false);
   lv_obj_set_pos(clr, CONTENT_W - 12 - 170, 8);
   lv_obj_set_width(clr, 170);
   lv_obj_add_event_cb(clr, clearCb, LV_EVENT_CLICKED, nullptr);
+  historyStats(parent);
 
   lv_obj_t* list = lv_obj_create(parent);
   lv_obj_remove_style_all(list);
   lv_obj_set_size(list, CONTENT_W - 24, LV_SIZE_CONTENT);
-  lv_obj_set_pos(list, 12, 58);
+  lv_obj_set_pos(list, 12, 76);
   lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(list, 8, 0);
   lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLLABLE);
@@ -381,7 +426,7 @@ static void wifiChange(lv_event_t*) { setup_wifi_open(false); }
 static void addPrinter(lv_event_t*) { setup_add_printer_open(); }
 static void editPrinter(lv_event_t* e) { setup_printer_form((int)(intptr_t)lv_event_get_user_data(e), nullptr); }
 static void removeConfirmed(void* u) {
-  printers_remove((uint8_t)(intptr_t)u);
+  printers_remove((uint8_t)(intptr_t)u, "Settings > Remove (confirmed)");
   ui_rebuild_printers();
   ui_toast("Printer removed");
 }
@@ -403,6 +448,70 @@ static void saverChanged(lv_event_t* e) {
   storage_save_settings();
 }
 static void restartCb(lv_event_t*) { ESP.restart(); }
+
+static const uint8_t BRIGHT[] = { 100, 85, 70, 55, 40 };
+static void brightChanged(lv_event_t* e) {
+  g_set.bright = BRIGHT[lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e))];
+  storage_save_settings();
+}
+static void nightModeChanged(lv_event_t* e) {
+  g_set.nightMode = lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e));
+  storage_save_settings();
+}
+static void nightFromChanged(lv_event_t* e) {
+  g_set.nightFrom = lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e));
+  storage_save_settings();
+}
+static void nightToChanged(lv_event_t* e) {
+  g_set.nightTo = lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e));
+  storage_save_settings();
+}
+static void saverBgChanged(lv_event_t* e) {
+  lv_obj_t* dd = (lv_obj_t*)lv_event_get_target(e);
+  int i = lv_dropdown_get_selected(dd);
+  if (i == 0) g_set.saverBg[0] = 0;
+  else if (i == 1) strlcpy(g_set.saverBg, "*", sizeof(g_set.saverBg));
+  else lv_dropdown_get_selected_str(dd, g_set.saverBg, sizeof(g_set.saverBg));
+  storage_save_settings();
+}
+
+// look: the colors are set when the UI is built, so the display restarts
+static uint8_t pendingTheme;
+static void themeConfirmed(void*) {
+  g_set.theme = pendingTheme;
+  storage_save_settings();
+  delay(100);
+  ESP.restart();
+}
+static void themeCancel(void*) { ui_show_tab(TAB_SETTINGS); }
+static void themeChanged(lv_event_t* e) {
+  pendingTheme = lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e));
+  if (pendingTheme == g_set.theme) return;
+  char t[96];
+  snprintf(t, sizeof(t), "The display restarts with the look \"%s\".", theme_name(pendingTheme));
+  ui_confirm2("Change look?", t, "Restart", C_GREEN, themeConfirmed, themeCancel, nullptr);
+}
+
+// backup / restore (SD card)
+static void backupCb(lv_event_t*) {
+  ui_toast(backup_write() ? "Backup saved on the SD card" : "Backup failed");
+  ui_show_tab(TAB_SETTINGS);
+}
+static void restoreConfirmed(void*) {
+  if (backup_restore()) {
+    ui_toast("Restored - restarting...");
+    lv_refr_now(nullptr);
+    delay(800);
+    ESP.restart();
+  } else {
+    ui_toast("No usable backup on the SD card");
+  }
+}
+static void restoreCb(lv_event_t*) {
+  ui_confirm("Restore from SD card?",
+             "Printers and settings are replaced by the backup on the SD card. The display restarts.",
+             "Restore", C_ORANGE, restoreConfirmed, nullptr);
+}
 
 // test mode: switch -> confirm -> save the flag and restart
 static void demoConfirmed(void* on) {
@@ -434,7 +543,8 @@ static void nameSave(lv_event_t*) {
   ui_rebuild_printers();
   ui_toast("Name saved");
 }
-static void nameEdit(lv_event_t*) {
+static void nameEdit(lv_event_t*) { settings_name_edit(); }
+void settings_name_edit() {
   if (nameOv) return;
   nameOv = ui_overlay("Dashboard name", true);
   lv_obj_add_event_cb(nameOv, nameOvDeleted, LV_EVENT_DELETE, nullptr);
@@ -444,13 +554,13 @@ static void nameEdit(lv_event_t*) {
   lv_textarea_set_text(nameTa, g_set.appName);
   lv_obj_set_pos(nameTa, 24, 20);
   lv_obj_set_width(nameTa, SCREEN_W - 48 - 140);
-  lv_obj_add_state(nameTa, LV_STATE_FOCUSED);
+  ui_textarea_autocap(nameTa);
+  ui_focus(nameTa);
   lv_obj_t* save = ui_button(b, ICO_CHECK " Save", C_GREEN, true);
   lv_obj_set_pos(save, SCREEN_W - 24 - 124, 22);
   lv_obj_set_width(save, 124);
   lv_obj_add_event_cb(save, nameSave, LV_EVENT_CLICKED, nullptr);
   lv_obj_t* kb = ui_keyboard(b, nameTa);
-  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_UPPER);
   lv_obj_add_event_cb(kb, nameSave, LV_EVENT_READY, nullptr);
 }
 
@@ -485,8 +595,11 @@ void page_settings_build(lv_obj_t* parent) {
     r = row(s, 48);
     lv_obj_t* n = ui_label(r, B16, C_TEXT, g_snapCfg[slot].name);
     lv_obj_set_pos(n, 0, 2);
-    snprintf(b, sizeof(b), "%s   \xC2\xB7   %s   \xC2\xB7   %s", modelName(g_snapCfg[slot].model)[0] ? modelName(g_snapCfg[slot].model) : "Bambu Lab",
-             g_snapCfg[slot].ip, ui_state_text(slot));
+    const char* mn = modelName(g_snapCfg[slot].model);
+    char mt[48];
+    if (printer_brand(slot) == BRAND_BAMBU) strlcpy(mt, mn[0] ? mn : "Bambu Lab", sizeof(mt));
+    else snprintf(mt, sizeof(mt), "%s %s", brandName(printer_brand(slot)), mn);
+    snprintf(b, sizeof(b), "%s   \xC2\xB7   %s   \xC2\xB7   %s", mt, g_snapCfg[slot].ip, ui_state_text(slot));
     lv_obj_t* d = ui_label(r, F12, C_DIM, b);
     lv_obj_set_pos(d, 0, 26);
     lv_obj_t* del = ui_button(r, ICO_DELETE, C_RED, false);
@@ -533,6 +646,108 @@ void page_settings_build(lv_obj_t* parent) {
   dd = dropdown(r, TZ_NAMES, sel, 340);
   lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
   lv_obj_add_event_cb(dd, tzChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+
+  // look
+  r = row(s, 44);
+  l = ui_label(r, F14, C_DIM, "Look");
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  {
+    char opts[96] = "";
+    for (uint8_t i = 0; i < THEME_COUNT; i++) {
+      if (i) strlcat(opts, "\n", sizeof(opts));
+      strlcat(opts, theme_name(i), sizeof(opts));
+    }
+    dd = dropdown(r, opts, g_set.theme < THEME_COUNT ? g_set.theme : 0, 260);
+  }
+  lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_add_event_cb(dd, themeChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+
+  // brightness
+  r = row(s, 44);
+  l = ui_label(r, F14, C_DIM, "Brightness");
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  sel = 0;
+  for (int i = 0; i < 5; i++) if (BRIGHT[i] == g_set.bright) sel = i;
+  dd = dropdown(r, "100 %\n85 %\n70 %\n55 %\n40 %", sel, 260);
+  lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_add_event_cb(dd, brightChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+
+  // night mode
+  r = row(s, 44);
+  l = ui_label(r, F14, C_DIM, "Night mode");
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  dd = dropdown(r, "Off\nDarker\nScreen off (tap to wake)", g_set.nightMode <= 2 ? g_set.nightMode : 0, 250);
+  lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_add_event_cb(dd, nightModeChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+  static char hours[24 * 6];
+  if (!hours[0]) {
+    for (int h = 0; h < 24; h++) {
+      char t[8];
+      snprintf(t, sizeof(t), h ? "\n%02d:00" : "%02d:00", h);
+      strlcat(hours, t, sizeof(hours));
+    }
+  }
+  lv_obj_t* hTo = dropdown(r, hours, g_set.nightTo % 24, 110);
+  lv_obj_align(hTo, LV_ALIGN_RIGHT_MID, -262, 0);
+  lv_obj_add_event_cb(hTo, nightToChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_t* hFrom = dropdown(r, hours, g_set.nightFrom % 24, 110);
+  lv_obj_align(hFrom, LV_ALIGN_RIGHT_MID, -400, 0);
+  lv_obj_add_event_cb(hFrom, nightFromChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+  l = ui_label(r, F14, C_DIM, "to");
+  lv_obj_align(l, LV_ALIGN_RIGHT_MID, -378, 0);
+
+  // ---- SD card ----
+  s = section(list, ICO_SD, "SD card");
+  if (!sd_ok()) {
+    r = row(s, 40);
+    l = ui_label(r, F14, C_DIM, "No SD card found. With a card (FAT32): own screensaver backgrounds,\n"
+                                "preview images kept over restarts and a backup of printers and settings.");
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_height(r, 48);
+  } else {
+    r = row(s, 44);
+    char inf[128];
+    sd_info(inf, sizeof(inf));
+    l = ui_label(r, F14, C_DIM, inf);
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+    btn = ui_button(r, ICO_DELETE " Clear previews", C_TEXT, false);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_event_cb(btn, [](lv_event_t*) {
+      char t[48];
+      snprintf(t, sizeof(t), "%d preview images deleted", sd_clear_cache());
+      ui_toast(t);
+      ui_show_tab(TAB_SETTINGS);
+    }, LV_EVENT_CLICKED, nullptr);
+    r = row(s, 44);
+    l = ui_label(r, F14, C_DIM, "Screensaver background (JPG files in /backgrounds)");
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+    static char names[16][40];
+    int nb = sd_list_backgrounds(names, 16);
+    static char opts[16 * 42 + 32];
+    strlcpy(opts, "Standard\nRandom", sizeof(opts));
+    sel = !strcmp(g_set.saverBg, "*") ? 1 : 0;
+    for (int i = 0; i < nb; i++) {
+      strlcat(opts, "\n", sizeof(opts));
+      strlcat(opts, names[i], sizeof(opts));
+      if (!strcmp(g_set.saverBg, names[i])) sel = i + 2;
+    }
+    dd = dropdown(r, opts, sel, 260);
+    lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_event_cb(dd, saverBgChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+    r = row(s, 56);
+    char info[180];
+    backup_info(info, sizeof(info));
+    l = ui_label(r, F12, C_DIM, info);
+    lv_obj_set_width(l, 450);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+    btn = ui_button(r, ICO_RESTART " Restore", C_TEXT, false);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_event_cb(btn, restoreCb, LV_EVENT_CLICKED, nullptr);
+    btn = ui_button(r, ICO_SD " Back up now", C_TEXT, false);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, -140, 0);
+    lv_obj_add_event_cb(btn, backupCb, LV_EVENT_CLICKED, nullptr);
+  }
 
   // ---- Test mode ----
   s = section(list, ICO_INFO, "Test mode");

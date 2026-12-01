@@ -13,6 +13,10 @@ extern const lv_font_t *I16, *I20, *I24, *I28, *I32, *I48;    // icons only
 
 void fonts_init();
 
+#define ICO_SAVER        "\xEE\xA9\x86"   // nights_stay (moon): open the screensaver
+#define ICO_SD           "\xEE\x98\xA3"   // sd_card
+#define ICO_BAR_CHART    "\xEE\x89\x8B"   // insert_chart (statistics)
+
 // Material Icons code points (UTF-8 via \u escapes)
 #define ICO_ADD          ""
 #define ICO_ARROW_BACK   ""

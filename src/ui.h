@@ -5,27 +5,42 @@
 #include "board.h"
 
 // ---------------------------------------------------------------------
-//  Colors - flat greys with Bambu green as the only accent
+//  Colors come from the selected look (ui_theme.cpp, Settings > Display > Look).
+//  C_GREEN is the accent of the look (buttons, tabs, focus); C_RUN is the
+//  status color "printing", the same green in every look.
 // ---------------------------------------------------------------------
-#define C_BG        lv_color_hex(0x1B1B1B)
-#define C_SIDEBAR   lv_color_hex(0x262626)
-#define C_PANEL     lv_color_hex(0x2C2C2C)
-#define C_PANEL2    lv_color_hex(0x3A3A3A)   // raised: image tiles, keys, buttons
-#define C_PRESSED   lv_color_hex(0x4A4A4A)
-#define C_STRIP     lv_color_hex(0x232323)   // name strip under images
-#define C_TRACK     lv_color_hex(0xDCDCDC)   // progress bar background
-#define C_TEXT      lv_color_hex(0xFFFFFF)
-#define C_DIM       lv_color_hex(0xA3A3A3)
-#define C_FAINT     lv_color_hex(0x6A6A6A)
-#define C_BORDER    lv_color_hex(0x3C3C3C)
-#define C_GREEN     lv_color_hex(0x00AE42)
-#define C_PREPARE   lv_color_hex(0x00AE42)
-#define C_YELLOW    lv_color_hex(0xF4B400)
-#define C_BLUE      lv_color_hex(0x3A8DFF)
-#define C_RED       lv_color_hex(0xE8473B)
-#define C_ORANGE    lv_color_hex(0xF26A1B)
-#define C_IDLE      lv_color_hex(0xA3A3A3)
-#define C_OFFLINE   lv_color_hex(0x6A6A6A)
+struct Theme {
+  const char* name;
+  lv_color_t bg, sidebar, panel, panel2, pressed, strip, track, text, dim, faint, border;
+  lv_color_t accent, run, yellow, blue, red, orange, idle, offline;
+  uint8_t    radius;          // card corners
+  bool       light;           // light background (dark text)
+};
+enum ThemeId : uint8_t { THEME_BAMBU, THEME_WHITE, THEME_PRUSA, THEME_COLOR, THEME_COUNT };
+extern Theme g_theme;
+void theme_apply(uint8_t id);   // at start, before the UI is built
+const char* theme_name(uint8_t id);
+
+#define C_BG        (g_theme.bg)
+#define C_SIDEBAR   (g_theme.sidebar)
+#define C_PANEL     (g_theme.panel)
+#define C_PANEL2    (g_theme.panel2)    // raised: image tiles, keys, buttons
+#define C_PRESSED   (g_theme.pressed)
+#define C_STRIP     (g_theme.strip)     // name strip under images
+#define C_TRACK     (g_theme.track)     // progress bar background
+#define C_TEXT      (g_theme.text)
+#define C_DIM       (g_theme.dim)
+#define C_FAINT     (g_theme.faint)
+#define C_BORDER    (g_theme.border)
+#define C_GREEN     (g_theme.accent)
+#define C_RUN       (g_theme.run)
+#define C_PREPARE   (g_theme.run)
+#define C_YELLOW    (g_theme.yellow)
+#define C_BLUE      (g_theme.blue)
+#define C_RED       (g_theme.red)
+#define C_ORANGE    (g_theme.orange)
+#define C_IDLE      (g_theme.idle)
+#define C_OFFLINE   (g_theme.offline)
 // old names used by the setup screens
 #define C_CARD      C_PANEL
 #define C_CARD2     C_PANEL2
@@ -87,9 +102,23 @@ lv_obj_t* ui_overlay_body(lv_obj_t* ov);
 void      ui_overlay_close(lv_obj_t* ov);
 lv_obj_t* ui_textarea(lv_obj_t* parent, const char* placeholder, bool password);
 lv_obj_t* ui_keyboard(lv_obj_t* parent, lv_obj_t* ta);
+void      ui_keyboard_attach(lv_obj_t* kb, lv_obj_t* ta);   // switch the keyboard to another field
+void      ui_textarea_autocap(lv_obj_t* ta);                // first letter upper case (name fields)
+void      ui_focus(lv_obj_t* ta);                           // focus from code: frame + cursor
+void      ui_defocus(lv_obj_t* ta);
 void      ui_toast(const char* text);
 typedef void (*ui_cb_t)(void* user);
 void      ui_confirm(const char* title, const char* text, const char* ok, lv_color_t okCol, ui_cb_t cb, void* user);
+void      ui_confirm2(const char* title, const char* text, const char* ok, lv_color_t okCol, ui_cb_t cb,
+                      ui_cb_t cancelCb, void* user);   // with a callback for "Cancel"
+
+// ---- backup.cpp: printers + settings on the SD card ----
+bool backup_write();                    // now
+void backup_mark();                     // something changed: write in a few seconds
+void backup_tick();                     // from ui_tick
+bool backup_restore();                  // into NVS; restart afterwards
+void backup_info(char* out, size_t n);  // "Last backup: 01.12.2026 14:02, 4 printers"
+void backup_check_missing();            // at start: printers in the backup but not in the display -> ask
 lv_obj_t* ui_drag_dots(lv_obj_t* parent, lv_color_t col);
 lv_obj_t* ui_color_squares(lv_obj_t* parent, const PrinterState& s, int maxCount, int w, int h);
 
@@ -115,6 +144,7 @@ void ui_show_filament(uint8_t slot);   // open the Filament tab with this printe
 void page_filament_update();
 void page_history_build(lv_obj_t* parent);
 void page_settings_build(lv_obj_t* parent);
+void settings_name_edit();           // dashboard name sheet
 void history_store(const HistoryEvent& e);
 
 // ---- screensaver (saver.cpp) ----
@@ -125,6 +155,12 @@ void saver_update();
 bool saver_active();
 bool saver_is_preview();
 void saver_preview();                // show now; stays until touched (ignores running prints)
+
+bool ui_night_now();                 // night mode time window active
+
+// ---- serial commands (serial_cmd.cpp) ----
+void serial_cmd_poll();
+extern bool g_docShots;   // "docs" command: clean top bar for documentation screenshots
 
 // ---- setup (ui_setup.cpp) ----
 void setup_wifi_open(bool firstRun);

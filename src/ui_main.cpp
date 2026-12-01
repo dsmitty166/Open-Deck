@@ -6,6 +6,7 @@
 PrinterState   g_snap[MAX_PRINTERS];
 PrinterConfig  g_snapCfg[MAX_PRINTERS];
 bool           g_snapUsed[MAX_PRINTERS];
+bool           g_docShots = false;
 lv_image_dsc_t g_thS[MAX_PRINTERS], g_thF[MAX_PRINTERS], g_thL[MAX_PRINTERS];
 bool           g_hasThumb[MAX_PRINTERS];
 
@@ -56,8 +57,8 @@ JobState ui_job(uint8_t s) {
 
 lv_color_t ui_state_color(uint8_t s) {
   switch (ui_job(s)) {
-    case ST_RUNNING: return C_GREEN;
-    case ST_PREPARE: return C_GREEN;
+    case ST_RUNNING: return C_RUN;
+    case ST_PREPARE: return C_RUN;
     case ST_PAUSE:   return C_YELLOW;
     case ST_FINISH:  return C_BLUE;
     case ST_FAILED:  return C_RED;
@@ -154,7 +155,7 @@ static void buildTop(lv_obj_t* scr) {
   lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
 
   appLbl = ui_label(t, B18, C_TEXT, g_set.appName);
-  lv_obj_set_width(appLbl, 250);
+  lv_obj_set_width(appLbl, 236);
   lv_label_set_long_mode(appLbl, LV_LABEL_LONG_DOT);
   lv_obj_align(appLbl, LV_ALIGN_LEFT_MID, 18, 0);
 
@@ -162,20 +163,25 @@ static void buildTop(lv_obj_t* scr) {
   for (int i = 0; i < 3; i++) {
     lv_obj_t* b = lv_button_create(t);
     lv_obj_remove_style_all(b);
-    lv_obj_set_size(b, 108, TOP_H);
-    lv_obj_set_pos(b, 284 + i * 110, 0);
+    lv_obj_set_size(b, 100, TOP_H);
+    lv_obj_set_pos(b, 266 + i * 102, 0);
     lv_obj_set_style_bg_color(b, C_PRESSED, 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_add_event_cb(b, tabCb, LV_EVENT_CLICKED, (void*)(intptr_t)i);
     tabLbl[i] = ui_label(b, S16, C_DIM, names[i]);
     lv_obj_center(tabLbl[i]);
-    tabLine[i] = ui_box(b, 24, TOP_H - 4, 60, 4);
+    tabLine[i] = ui_box(b, 20, TOP_H - 4, 60, 4);
     lv_obj_set_style_radius(tabLine[i], 2, 0);
     lv_obj_set_style_bg_color(tabLine[i], C_GREEN, 0);
     lv_obj_set_style_bg_opa(tabLine[i], LV_OPA_COVER, 0);
     tabBtn[i] = b;
   }
+
+  // screensaver now (stays until the screen is touched)
+  lv_obj_t* saverBtn = ui_icon_button(t, ICO_SAVER, I24, C_TEXT);
+  lv_obj_align(saverBtn, LV_ALIGN_RIGHT_MID, -176, 0);
+  lv_obj_add_event_cb(saverBtn, [](lv_event_t*) { saver_preview(); }, LV_EVENT_CLICKED, nullptr);
 
   wifiIco = ui_label(t, I24, C_TEXT, ICO_WIFI);
   lv_obj_align(wifiIco, LV_ALIGN_RIGHT_MID, -136, 0);
@@ -220,8 +226,9 @@ void ui_rebuild_printers() {
   }
   UNLOCK();
   // test mode is clearly marked in the top bar
-  ui_set_text(appLbl, g_demo ? ICO_INFO " TEST MODE" : g_set.appName);
-  lv_obj_set_style_text_color(appLbl, g_demo ? C_ORANGE : C_TEXT, 0);
+  bool mark = g_demo && !g_docShots;
+  ui_set_text(appLbl, mark ? ICO_INFO " TEST MODE" : g_docShots ? "Open Deck" : g_set.appName);
+  lv_obj_set_style_text_color(appLbl, mark ? C_ORANGE : C_TEXT, 0);
   ui_show_tab(curTab);
 }
 
@@ -257,6 +264,39 @@ static void saverTick() {
   if (lv_obj_get_child_count(lv_layer_top()) > 0) return;   // a setup sheet or dialog is open
   if (lv_display_get_inactive_time(nullptr) > (uint32_t)g_set.saverMin * 60000UL) saver_show();
 }
+
+// ---------------------------------------------------------------------
+//  Brightness and night mode. The backlight of this board is only on / off, so
+//  "darker" is a black layer with some transparency over everything (it does not
+//  catch touches). Night mode "screen off" switches the backlight off; a touch turns
+//  it on again for 30 seconds.
+// ---------------------------------------------------------------------
+static lv_obj_t* dimLayer = nullptr;
+
+bool ui_night_now() {
+  if (!g_set.nightMode) return false;
+  time_t now = time(nullptr);
+  if (now < 1700000000) return false;
+  struct tm t;
+  localtime_r(&now, &t);
+  uint8_t f = g_set.nightFrom % 24, to = g_set.nightTo % 24;
+  if (f == to) return false;
+  return f < to ? (t.tm_hour >= f && t.tm_hour < to) : (t.tm_hour >= f || t.tm_hour < to);
+}
+
+static void brightnessTick() {
+  bool night = ui_night_now();
+  int bright = constrain((int)g_set.bright, 40, 100);
+  if (night && g_set.nightMode == 1) bright = min(bright, 35);   // night: darker
+  lv_opa_t opa = (lv_opa_t)((100 - bright) * 255 / 100);
+  if (lv_obj_get_style_bg_opa(dimLayer, 0) != opa) lv_obj_set_style_bg_opa(dimLayer, opa, 0);
+  // night: screen off unless touched in the last 30 s
+  bool want = !(night && g_set.nightMode == 2 && lv_display_get_inactive_time(nullptr) > 30000);
+  if (want != board_backlight_on()) {
+    board_backlight(want);
+    Serial.printf("[night] screen %s\n", want ? "on" : "off");
+  }
+}
 // ---------------------------------------------------------------------
 void ui_init() {
   lv_obj_t* scr = lv_screen_active();
@@ -276,9 +316,16 @@ void ui_init() {
   lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_OFF);
   lv_obj_set_style_pad_bottom(content, 12, 0);
   saver_build();
+  // brightness layer: on top of everything, transparent for touches
+  dimLayer = ui_box(lv_layer_sys(), 0, 0, SCREEN_W, SCREEN_H);
+  lv_obj_set_style_bg_color(dimLayer, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(dimLayer, LV_OPA_TRANSP, 0);
+  lv_obj_remove_flag(dimLayer, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(dimLayer, LV_OBJ_FLAG_IGNORE_LAYOUT);
   ui_rebuild_printers();
 
   if (!g_set.ssid[0]) setup_wifi_open(true);
+  else backup_check_missing();
 }
 
 void ui_tick() {
@@ -362,7 +409,7 @@ void ui_tick() {
 
   // ---- WiFi icon ----
   static int wifiShown = -1;
-  int w = WiFi.status() == WL_CONNECTED ? 1 : 0;
+  int w = (WiFi.status() == WL_CONNECTED || g_docShots) ? 1 : 0;
   if (w != wifiShown) {
     wifiShown = w;
     lv_label_set_text(wifiIco, w ? ICO_WIFI : ICO_WIFI_OFF);
@@ -371,4 +418,6 @@ void ui_tick() {
 
   setup_tick();
   saverTick();
+  brightnessTick();
+  backup_tick();
 }

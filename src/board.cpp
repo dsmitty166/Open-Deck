@@ -38,6 +38,15 @@ void board_backlight(bool on) {
   exioWrite();
 }
 
+bool board_backlight_on() { return exio & EXIO_LCD_BL; }
+
+// SD card chip select is on the IO expander: held low while the card is used
+void board_sd_select(bool on) {
+  if (on) exio &= ~EXIO_SD_CS;
+  else    exio |= EXIO_SD_CS;
+  exioWrite();
+}
+
 // ---------------------------------------------------------------------
 //  GT911 touch
 // ---------------------------------------------------------------------
@@ -79,6 +88,9 @@ static void touchInit() {
   Serial.printf("Touch GT911 at 0x%02X\n", gtAddr);
 }
 
+static int16_t  fakeX = 0, fakeY = 0;
+static uint32_t fakeUntil = 0;
+
 static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
   static int16_t x = 0, y = 0;
   static bool down = false;
@@ -102,6 +114,24 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
   data->point.x = x;
   data->point.y = y;
   data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+  if (fakeUntil && (int32_t)(millis() - fakeUntil) < 0) {   // simulated touch (serial "tap")
+    data->point.x = fakeX;
+    data->point.y = fakeY;
+    data->state = LV_INDEV_STATE_PRESSED;
+  } else if (fakeUntil) {
+    fakeUntil = 0;
+    data->point.x = fakeX;
+    data->point.y = fakeY;
+    data->state = LV_INDEV_STATE_RELEASED;
+  }
+}
+
+// a simulated finger press (testing and documentation over USB)
+void board_fake_touch(int x, int y, uint32_t ms) {
+  fakeX = x;
+  fakeY = y;
+  fakeUntil = millis() + ms;
+  if (!fakeUntil) fakeUntil = 1;
 }
 
 // ---------------------------------------------------------------------
@@ -300,6 +330,9 @@ static uint8_t   back = 1;                // buffer not on screen
 static lv_area_t dirty[MAX_DIRTY];
 static uint8_t   dirtyCount = 0;
 static bool      dirtyAll = false;
+
+// picture currently on screen (RGB565); only valid between LVGL refreshes
+const uint16_t* board_screen_pixels() { return (const uint16_t*)fbs[back ^ 1]; }
 
 static void copyRect(uint8_t* dst, const uint8_t* src, int srcStride, int x1, int y1, int x2, int y2) {
   int w = (x2 - x1 + 1) * 2;

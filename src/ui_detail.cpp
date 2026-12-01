@@ -100,15 +100,26 @@ static void sendPrint(uint8_t s, const char* cmd, const char* param) {
   snprintf(j, sizeof(j), "{\"print\":{\"sequence_id\":\"0\",\"command\":\"%s\",\"param\":\"%s\"}}", cmd, param);
   net_command(s, j);
 }
+// Creality: {"method":"set","params":{"<key>":<value>}}
+static void sendCreality(uint8_t s, const char* key, int value) {
+  char j[96];
+  snprintf(j, sizeof(j), "{\"method\":\"set\",\"params\":{\"%s\":%d}}", key, value);
+  net_command(s, j);
+}
 
 void cmd_pause_resume(uint8_t s) {
   bool paused = ui_job(s) == ST_PAUSE;
-  sendPrint(s, paused ? "resume" : "pause", "");
+  if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, paused ? "resume" : "pause");
+  else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "pause", paused ? 0 : 1);
+  else sendPrint(s, paused ? "resume" : "pause", "");
   ui_toast(paused ? "Resume sent" : "Pause sent");
 }
 
 static void stopConfirmed(void* u) {
-  sendPrint((uint8_t)(intptr_t)u, "stop", "");
+  uint8_t s = (uint8_t)(intptr_t)u;
+  if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, "stop");
+  else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "stop", 1);
+  else sendPrint(s, "stop", "");
   ui_toast("Stop sent");
 }
 
@@ -120,6 +131,11 @@ void cmd_stop(uint8_t s) {
 
 void cmd_light(uint8_t s) {
   bool on = g_snap[s].light != 1;
+  if (printer_brand(s) == BRAND_CREALITY) {
+    sendCreality(s, "lightSw", on ? 1 : 0);
+    ui_toast(on ? "Light on" : "Light off");
+    return;
+  }
   char j[240];
   snprintf(j, sizeof(j),
            "{\"system\":{\"sequence_id\":\"0\",\"command\":\"ledctrl\",\"led_node\":\"chamber_light\",\"led_mode\":\"%s\","
@@ -130,6 +146,12 @@ void cmd_light(uint8_t s) {
 }
 
 void cmd_speed(uint8_t s, int level) {
+  if (printer_brand(s) == BRAND_CREALITY) {   // same steps as Bambu: 50 / 100 / 124 / 166 %
+    static const int PCT[4] = { 50, 100, 124, 166 };
+    sendCreality(s, "setFeedratePct", PCT[constrain(level, 1, 4) - 1]);
+    ui_toast("Speed changed");
+    return;
+  }
   char p[4];
   snprintf(p, sizeof(p), "%d", level);
   sendPrint(s, "print_speed", p);
@@ -344,7 +366,7 @@ void detail_update_thumb(uint8_t s) {
   if (!det || s != detSlot) return;
   JobState j = ui_job(s);
   const void* src = nullptr;
-  if (j == ST_IDLE) src = printer_art(g_snapCfg[s].model, 200);
+  if (j == ST_IDLE) src = printer_pic(g_art[s], g_snapCfg[s].model, 200, printer_brand(s));
   else if (g_hasThumb[s] && j != ST_UNKNOWN) src = &g_thL[s];
   if (src != detImgSrc) {
     detImgSrc = src;
@@ -397,7 +419,7 @@ void detail_update(uint8_t s) {
   lv_obj_align(dRemain, LV_ALIGN_TOP_RIGHT, -16, 18);
   if (lv_bar_get_value(dBar) != pct) lv_bar_set_value(dBar, pct, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(dBar, on ? C_TRACK : C_PANEL2, 0);
-  lv_obj_set_style_bg_color(dBar, j == ST_PAUSE ? C_YELLOW : (j == ST_FAILED ? C_RED : C_GREEN), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(dBar, j == ST_PAUSE ? C_YELLOW : (j == ST_FAILED ? C_RED : C_RUN), LV_PART_INDICATOR);
   time_t now = time(nullptr);
   b[0] = 0;
   if (job && st.remainingMin >= 0 && now > 1700000000) {
@@ -416,7 +438,8 @@ void detail_update(uint8_t s) {
   ui_set_text(bPauseLbl, j == ST_PAUSE ? ICO_PLAY " Resume" : ICO_PAUSE " Pause");
   setEnabled(bPause, canPause);
   setEnabled(bStop, canPause);
-  setEnabled(bLight, on);
+  bool prusa = printer_brand(s) == BRAND_PRUSA;   // PrusaLink has no light or speed command
+  setEnabled(bLight, on && !prusa);
   ui_set_text(bLightIco, st.light == 1 ? ICO_LIGHT : ICO_LIGHT_OFF);
   lv_obj_set_style_text_color(bLightIco, st.light == 1 ? C_GREEN : C_TEXT, 0);
 
@@ -449,13 +472,16 @@ void detail_update(uint8_t s) {
 
   const char* mn = modelName(g_snapCfg[s].model);
   ui_set_text(rBrand, g_snapCfg[s].name);
-  ui_set_text(rModel, mn[0] ? mn : "Bambu Lab");
+  char modelTxt[48];
+  if (printer_brand(s) == BRAND_BAMBU) strlcpy(modelTxt, mn[0] ? mn : "Bambu Lab", sizeof(modelTxt));
+  else snprintf(modelTxt, sizeof(modelTxt), "%s %s", brandName(printer_brand(s)), mn);
+  ui_set_text(rModel, modelTxt);
   ui_set_text(rState, ui_state_text(s));
   lv_obj_set_style_text_color(rState, ui_state_color(s), 0);
   for (int i = 0; i < 4; i++) {
     bool act = st.speedLevel == i + 1;
     lv_obj_set_style_bg_color(spBtn[i], act ? C_GREEN : C_PANEL2, 0);
-    setEnabled(spBtn[i], on && job);
+    setEnabled(spBtn[i], on && job && !prusa);
   }
   int8_t fv[3] = { st.fanPart, st.fanAux, st.fanChamber };
   for (int i = 0; i < 3; i++) {
@@ -477,7 +503,8 @@ void detail_update(uint8_t s) {
       strlcat(b, h, sizeof(b));
     }
   } else if (on && st.printError) {
-    snprintf(b, sizeof(b), ICO_WARNING " Print error %08X", (unsigned)st.printError);
+    if (printer_brand(s) == BRAND_BAMBU) snprintf(b, sizeof(b), ICO_WARNING " Print error %08X", (unsigned)st.printError);
+    else snprintf(b, sizeof(b), ICO_WARNING " Error %lu on the printer - see its screen", (unsigned long)st.printError);
   }
   ui_set_text(rMsg, b);
   lv_obj_set_style_text_color(rMsg, b[0] ? C_YELLOW : C_DIM, 0);

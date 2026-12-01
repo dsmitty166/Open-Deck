@@ -29,6 +29,7 @@ void demo_setup() {
   LOCK();
   for (uint8_t i = 0; i < 8; i++) {
     g_slots[i].used = true;
+    g_slots[i].brand = BRAND_BAMBU;
     memset(&g_slots[i].cfg, 0, sizeof(PrinterConfig));
     strlcpy(g_slots[i].cfg.name, P[i].name, sizeof(g_slots[i].cfg.name));
     strlcpy(g_slots[i].cfg.model, P[i].code, sizeof(g_slots[i].cfg.model));
@@ -89,3 +90,13 @@ void demo_tick() {
   UNLOCK();
   step = (step + 1) % PH_COUNT;
 }
+
+// documentation screenshots: keep a fixed set of states
+static bool held = false;
+void demo_hold(int s) {
+  held = s >= 0;
+  if (!held) return;
+  step = (uint8_t)(s % PH_COUNT);
+  demo_tick();
+}
+bool demo_held() { return held; }

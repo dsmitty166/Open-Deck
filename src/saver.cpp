@@ -1,7 +1,7 @@
 // Screensaver (shown after the set idle time when no printer is preparing / printing / paused):
-//  - background: "slicer layer" contour lines in emerald / cyan, a soft aurora glow,
-//    vignette and a glowing divider - rendered once into an image on core 0 (static)
-//  - glowing particles drifting slowly upwards (25 updates per second, sub-pixel smooth)
+//  - background: dithered dark teal gradient (a small tiled strip) and a glowing divider
+//  - large glowing particles in two sizes drifting slowly upwards (25 updates per second,
+//    sub-pixel smooth); the big ones are slower and softer, which gives some depth
 //  - big clock with pulsing cyan colon dots, seconds, date
 //  - one slim pill per reachable printer: status dot, name, percent + hairline progress
 // Tap anywhere to close.
@@ -15,172 +15,178 @@
 #define DIVIDER_Y  330
 #define PILL_Y     418
 #define PILL_H     46
-#define N_PART     30
+#define N_BIG      8      // large, slow, soft particles
+#define N_PART     24     // all particles (the rest are smaller and brighter)
 
 // ---------------------------------------------------------------------
-//  Background rendering
-//  The static part (base color, aurora glow, vignette, dithering) is computed once into
-//  baseBuf (~2 s, on core 0). Each wave update only copies it and blends the 22 contour
-//  lines and the divider on top (~50 ms). One display buffer, updated in place.
+//  Background: near black with a soft teal glow around the clock. The panel has only
+//  16-bit color, so a plain gradient shows bands; this one is dithered (4 x 4 Bayer) into
+//  an 8 x 480 strip (7.5 KB) that LVGL tiles across the screen.
 // ---------------------------------------------------------------------
-#define LAYERS 22
-static uint16_t*      baseBuf = nullptr;
-static uint16_t*      bgBuf = nullptr;
+#define STRIP_W 8
 static lv_image_dsc_t bgDsc;
-static volatile bool  bgReady = false;   // new picture in bgBuf
-static volatile bool  bgBusy = false;
-static float          bgPhase = 0;
 
-static inline float vignette(int x, int y) {
-  const int W = SCREEN_W, H = SCREEN_H;
-  float vy = y / (float)H;
-  float lin = vy < 0.24f ? 0.45f + 0.55f * (vy / 0.24f) : (vy > 0.64f ? 1 - 0.75f * ((vy - 0.64f) / 0.36f) : 1);
-  float ex = (x - W * 0.5f) / (W * 0.36f), ey = (y - H * 0.44f) / (H * 0.31f);
-  float e = sqrtf(ex * ex + ey * ey);
-  float u = fminf(fmaxf((e - 0.3f) / 1.2f, 0.0f), 1.0f);
-  return (1 - 0.6f * u * u * (3 - 2 * u)) * lin;   // smooth, no visible edge
-}
-
-static void computeBase(uint16_t* out) {
-  const int W = SCREEN_W, H = SCREEN_H;
+static bool makeBgStrip() {
+  uint16_t* px = (uint16_t*)heap_caps_malloc(STRIP_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);
+  if (!px) return false;
   static const uint8_t bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-  const float acx = W * 0.5f, acy = H * 0.46f;
-  for (int y = 0; y < H; y++) {
-    for (int x = 0; x < W; x++) {
-      float r = 5, g = 8, b = 10;
-      float dx = (x - acx) / PIX_ASPECT, dy = y - acy;
-      float d = sqrtf(dx * dx + dy * dy) / 440.0f;
-      if (d < 1) {   // aurora glow (ellipse corrected for the non-square pixels)
-        float k = 1 - d, k2 = 0.09f * k * k, k1 = 0.07f * k;
-        r += 6 * k2 + 5 * k1; g += 182 * k2 + 150 * k1; b += 212 * k2 + 105 * k1;
-      }
-      float m = vignette(x, y);
-      float dd = (bayer[y & 3][x & 3] - 7.5f) / 16.0f;   // dithering against banding
-      int R = (int)(r * m / 8.0f + dd), G = (int)(g * m / 4.0f + dd), B = (int)(b * m / 8.0f + dd);
-      R = constrain(R, 0, 31); G = constrain(G, 0, 63); B = constrain(B, 0, 31);
-      out[(size_t)y * W + x] = (R << 11) | (G << 5) | B;
+  for (int y = 0; y < SCREEN_H; y++) {
+    float v = y / (float)SCREEN_H;
+    float glow = expf(-((v - 0.45f) / 0.33f) * ((v - 0.45f) / 0.33f));   // brightest behind the clock
+    float fade = v > 0.8f ? 1 - (v - 0.8f) * 1.5f : 1;                      // darker at the very bottom
+    float r = 2 + 4 * glow * fade, g = 4 + 26 * glow * fade, b = 6 + 30 * glow * fade;
+    for (int x = 0; x < STRIP_W; x++) {
+      float d = (bayer[y & 3][x & 3] - 7.5f) / 16.0f;
+      int R = constrain((int)(r / 8.0f + 0.5f + d), 0, 31);
+      int G = constrain((int)(g / 4.0f + 0.5f + d), 0, 63);
+      int B = constrain((int)(b / 8.0f + 0.5f + d), 0, 31);
+      px[y * STRIP_W + x] = (R << 11) | (G << 5) | B;
     }
   }
-}
-
-static inline void blend565(uint16_t* px, float r, float g, float b, float a) {
-  uint16_t v = *px;
-  int R = ((v >> 11) & 31) + (int)(r * a / 8.0f + 0.5f);
-  int G = ((v >> 5) & 63) + (int)(g * a / 4.0f + 0.5f);
-  int B = (v & 31) + (int)(b * a / 8.0f + 0.5f);
-  *px = (min(R, 31) << 11) | (min(G, 63) << 5) | min(B, 31);
-}
-
-static void renderBg(uint16_t* out, float t) {
-  const int W = SCREEN_W, H = SCREEN_H;
-  memcpy(out, baseBuf, (size_t)W * H * 2);
-  // slicer-layer contour lines, anti-aliased over two rows
-  for (int i = 0; i < LAYERS; i++) {
-    float prog = i / (float)(LAYERS - 1);
-    float baseY = 58 + prog * 365;
-    bool cyan = i % 3 == 0;
-    float a = 1.35f * fmaxf(0.05f, 0.26f - fabsf(prog - 0.46f) * 0.22f);
-    float r = cyan ? 34 : 16, g = cyan ? 211 : 185, b = cyan ? 238 : 129;
-    float wide = (i % 4 == 0) ? 1.35f : 0.9f;
-    for (int x = 0; x < W; x++) {
-      float nx = x / (float)W;
-      float w1 = sinf(nx * 4.2f + t + i * 0.22f) * 16;
-      float w2 = cosf(nx * 7.5f - t * 0.75f + i * 0.14f) * 7.5f;
-      float rg = sinf(nx * 2.1f + i * 0.32f - t * 0.4f) * 12;
-      float env = sinf(nx * 3.14159f);
-      float yy = baseY + (w1 + w2 + rg) * (0.45f + env * 0.65f);
-      int y0 = (int)floorf(yy);
-      float f = yy - y0;
-      float cov[3] = { (1 - f) * wide, f * wide, wide > 1.2f ? 0.35f : 0 };
-      int rows[3] = { y0, y0 + 1, y0 - 1 };
-      for (int k = 0; k < 3; k++) {
-        int py = rows[k];
-        if (py < 0 || py >= H || cov[k] <= 0) continue;
-        blend565(out + (size_t)py * W + x, r, g, b, a * fminf(cov[k], 1.0f) * vignette(x, py));
-      }
-    }
-  }
-  // glowing divider under the date
-  for (int y = DIVIDER_Y - 3; y <= DIVIDER_Y + 3; y++) {
-    float vyd = (y == DIVIDER_Y) ? 1.0f : 0.18f / fabsf((float)(y - DIVIDER_Y));
-    for (int x = W / 2 - 170; x <= W / 2 + 170; x++) {
-      float u = fabsf(x - W / 2.0f) / 170.0f;
-      float k = (u < 0.6f) ? 1 - u * 0.9f : (1 - u) * 1.15f;
-      if (u < 0.35f) blend565(out + (size_t)y * W + x, 34, 211, 238, 0.75f * k * vyd);
-      else blend565(out + (size_t)y * W + x, 16, 185, 129, 0.5f * k * vyd);
-    }
-  }
-}
-
-static void bgTask(void*) {
-  uint32_t t0 = millis();
-  bool first = !baseBuf;
-  if (!baseBuf) {
-    baseBuf = (uint16_t*)heap_caps_malloc((size_t)SCREEN_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);
-    if (baseBuf) computeBase(baseBuf);
-  }
-  if (baseBuf) {
-    renderBg(bgBuf, bgPhase);
-    bgReady = true;
-  }
-  Serial.printf("[saver] background %s in %lu ms\n", first ? "built" : "updated", (unsigned long)(millis() - t0));
-  bgBusy = false;
-  vTaskDelete(nullptr);
-}
-
-static bool startBgRender() {
-  if (bgBusy) return false;
-  if (!bgBuf) {
-    bgBuf = (uint16_t*)heap_caps_malloc((size_t)SCREEN_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);
-    if (!bgBuf) return false;
-    memset(bgBuf, 0, (size_t)SCREEN_W * SCREEN_H * 2);
-    bgDsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    bgDsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    bgDsc.header.w = SCREEN_W;
-    bgDsc.header.h = SCREEN_H;
-    bgDsc.header.stride = SCREEN_W * 2;
-    bgDsc.data_size = SCREEN_W * SCREEN_H * 2;
-    bgDsc.data = (const uint8_t*)bgBuf;
-  }
-  bgBusy = true;
-  if (xTaskCreatePinnedToCoreWithCaps(bgTask, "saverbg", 6144, nullptr, 1, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
-    bgBusy = false;
-    return false;
-  }
+  bgDsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  bgDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  bgDsc.header.w = STRIP_W;
+  bgDsc.header.h = SCREEN_H;
+  bgDsc.header.stride = STRIP_W * 2;
+  bgDsc.data_size = STRIP_W * SCREEN_H * 2;
+  bgDsc.data = (const uint8_t*)px;
   return true;
 }
+
+// ---------------------------------------------------------------------
+//  Own background from the SD card (/sd/backgrounds/*.jpg, Settings > SD card).
+//  Decoded once when the screensaver opens (TJpgDec, with its 1/2 .. 1/8 pre-scaling),
+//  scaled to fill the screen (cut at the edges, proportions right on the non-square
+//  pixels) and darkened so that the clock stays readable. 768 KB PSRAM while visible.
+// ---------------------------------------------------------------------
+#include <libs/tjpgd/tjpgd.h>
+static lv_obj_t*      photo = nullptr;
+static lv_image_dsc_t photoDsc;
+
+struct PhotoDec { const uint8_t* src; size_t len, pos; uint16_t* out; float kd, offX, offY; };
+
+static size_t photoIn(JDEC* jd, uint8_t* buf, size_t n) {
+  PhotoDec* d = (PhotoDec*)jd->device;
+  size_t left = d->len - d->pos;
+  if (n > left) n = left;
+  if (buf) memcpy(buf, d->src + d->pos, n);
+  d->pos += n;
+  return n;
+}
+
+static int photoOut(JDEC* jd, void* bmp, JRECT* r) {
+  PhotoDec* d = (PhotoDec*)jd->device;
+  const uint8_t* p = (const uint8_t*)bmp;   // RGB888
+  for (int y = r->top; y <= r->bottom; y++) {
+    int y0 = (int)(y * d->kd + d->offY), y1 = (int)((y + 1) * d->kd + d->offY);
+    for (int x = r->left; x <= r->right; x++, p += 3) {
+      int x0 = (int)((x * d->kd + d->offX) * PIX_ASPECT), x1 = (int)(((x + 1) * d->kd + d->offX) * PIX_ASPECT);
+      // darken to 55 % for the clock
+      uint16_t c = (((p[0] * 140) >> 8 & 0xF8) << 8) | (((p[1] * 140) >> 8 & 0xFC) << 3) | ((p[2] * 140) >> 8 >> 3);
+      for (int yy = max(y0, 0); yy < min(max(y1, y0 + 1), SCREEN_H); yy++)
+        for (int xx = max(x0, 0); xx < min(max(x1, x0 + 1), SCREEN_W); xx++) d->out[yy * SCREEN_W + xx] = c;
+    }
+  }
+  return 1;
+}
+
+static void photoFree() {
+  if (photo) lv_obj_add_flag(photo, LV_OBJ_FLAG_HIDDEN);
+  if (photo) lv_image_set_src(photo, nullptr);
+  free((void*)photoDsc.data);
+  photoDsc.data = nullptr;
+}
+
+static bool photoLoad() {
+  if (!sd_ok() || !g_set.saverBg[0] || !photo) return false;
+  char name[40];
+  if (!strcmp(g_set.saverBg, "*")) {   // random
+    static char names[16][40];
+    int n = sd_list_backgrounds(names, 16);
+    if (!n) return false;
+    strlcpy(name, names[esp_random() % n], sizeof(name));
+  } else {
+    strlcpy(name, g_set.saverBg, sizeof(name));
+  }
+  char path[64];
+  snprintf(path, sizeof(path), "/sd/backgrounds/%s", name);
+  uint32_t t0 = millis();
+  size_t len;
+  uint8_t* jpg = sd_read(path, len, 6 * 1024 * 1024);
+  if (!jpg) { Serial.printf("[saver] %s not readable\n", path); return false; }
+  uint16_t* out = (uint16_t*)heap_caps_calloc(SCREEN_W * SCREEN_H, 2, MALLOC_CAP_SPIRAM);
+  void* pool = heap_caps_malloc(8192, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  bool ok = false;
+  if (out && pool) {
+    PhotoDec d = { jpg, len, 0, out, 1, 0, 0 };
+    JDEC jd;
+    if (jd_prepare(&jd, photoIn, pool, 8192, &d) == JDR_OK) {
+      // screen in "square units": 800 px are 861 units wide (the pixels are wider than high)
+      float sw = SCREEN_W / PIX_ASPECT, sh = SCREEN_H;
+      float k = fmaxf(sw / jd.width, sh / jd.height);   // cover: units per source pixel
+      int sc = 0;   // TJpgDec pre-scaling 1/1 .. 1/8 while the result stays at least screen size
+      while (sc < 3 && k * (2 << sc) <= 1.0f) sc++;
+      d.kd = k * (1 << sc);
+      float dw = (jd.width >> sc) * d.kd, dh = (jd.height >> sc) * d.kd;
+      d.offX = (sw - dw) / 2;
+      d.offY = (sh - dh) / 2;
+      ok = jd_decomp(&jd, photoOut, sc) == JDR_OK;
+      if (!ok) Serial.println("[saver] JPEG error");
+    } else {
+      Serial.printf("[saver] %s: unsupported JPEG (progressive JPEGs are not supported)\n", name);
+    }
+  }
+  heap_caps_free(pool);
+  free(jpg);
+  if (!ok) { free(out); return false; }
+  photoDsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  photoDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  photoDsc.header.w = SCREEN_W;
+  photoDsc.header.h = SCREEN_H;
+  photoDsc.header.stride = SCREEN_W * 2;
+  photoDsc.data_size = SCREEN_W * SCREEN_H * 2;
+  photoDsc.data = (const uint8_t*)out;
+  lv_image_set_src(photo, &photoDsc);
+  lv_obj_remove_flag(photo, LV_OBJ_FLAG_HIDDEN);
+  Serial.printf("[saver] background %s in %lu ms\n", name, (unsigned long)(millis() - t0));
+  return true;
+}
+
 // ---------------------------------------------------------------------
 //  Particles
 // ---------------------------------------------------------------------
-// Glowing dots: bright core + soft gradient. Objects can only sit on whole pixels, so each
-// color is pre-rendered with 4 x 4 quarter-pixel offsets; per frame the variant matching
-// the exact position is used -> smooth movement instead of jumping from pixel to pixel.
-#define SPR_H   28
+// Glowing dots: bright core + wide soft gradient. Objects can only sit on whole pixels, so
+// each size and color is pre-rendered with 4 x 4 quarter-pixel offsets; per frame the
+// variant matching the exact position is used -> smooth movement, no pixel jumps.
+// The big ones are very soft and slow, half-pixel steps (2 x 2 variants) are enough there.
+// Memory: ~200 KB PSRAM, only while the screensaver is visible (computed in ~50 ms when it
+// opens, freed when it closes): decoding a preview image needs ~2-3 MB PSRAM in one piece.
 #define SPR_SUB 4
-static lv_image_dsc_t sprDsc[2][SPR_SUB * SPR_SUB];
+struct SpriteSet { int h, sub; float core, glow, glowA; lv_image_dsc_t dsc[2][SPR_SUB * SPR_SUB]; };
+static SpriteSet sprBig   = { 56, 2, 0.07f, 0.55f, 0.55f, {} };
+static SpriteSet sprSmall = { 30, 4, 0.12f, 0.50f, 0.50f, {} };
 
-static void makeSprites(int ci, uint8_t r, uint8_t g, uint8_t b) {
-  const int H = SPR_H, W = TW(SPR_H);
-  for (int qy = 0; qy < SPR_SUB; qy++)
-    for (int qx = 0; qx < SPR_SUB; qx++) {
+static void makeSprites(SpriteSet& set, int ci, uint8_t r, uint8_t g, uint8_t b) {
+  const int H = set.h, W = TW(set.h);
+  for (int qy = 0; qy < set.sub; qy++)
+    for (int qx = 0; qx < set.sub; qx++) {
       uint8_t* buf = (uint8_t*)heap_caps_calloc(W * H, 4, MALLOC_CAP_SPIRAM);
       if (!buf) return;
-      float cx = (W - 1) * 0.5f + qx / (float)SPR_SUB, cy = (H - 1) * 0.5f + qy / (float)SPR_SUB;
+      float cx = (W - 1) * 0.5f + qx / (float)set.sub, cy = (H - 1) * 0.5f + qy / (float)set.sub;
       for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
           float dx = (x - cx) / PIX_ASPECT, dy = y - cy;
           float d = sqrtf(dx * dx + dy * dy) / (H * 0.5f);   // 0 center .. 1 edge
-          float core = expf(-(d / 0.13f) * (d / 0.13f));
-          float glow = 0.5f * expf(-(d / 0.45f) * (d / 0.45f));
-          float a = fminf(1.0f, core + glow);
-          if (d >= 1) a = 0;
+          float core = expf(-(d / set.core) * (d / set.core));
+          float glow = set.glowA * expf(-(d / set.glow) * (d / set.glow));
+          float a = fminf(1.0f, core + glow) * fmaxf(0.0f, 1 - d * d * d);   // fades out before the edge
           uint8_t* p = buf + (y * W + x) * 4;
           p[0] = (uint8_t)(b + (250 - b) * core);   // core tints to near-white
           p[1] = (uint8_t)(g + (253 - g) * core);
           p[2] = (uint8_t)(r + (240 - r) * core);
           p[3] = (uint8_t)(a * 255);
         }
-      lv_image_dsc_t& d = sprDsc[ci][qy * SPR_SUB + qx];
+      lv_image_dsc_t& d = set.dsc[ci][qy * set.sub + qx];
       d.header.magic = LV_IMAGE_HEADER_MAGIC;
       d.header.cf = LV_COLOR_FORMAT_ARGB8888;
       d.header.w = W;
@@ -191,29 +197,38 @@ static void makeSprites(int ci, uint8_t r, uint8_t g, uint8_t b) {
     }
 }
 
-struct Particle { float x, y, vy, ph, fr, amp, alpha, pulse, scale; uint8_t color; int8_t sub; lv_obj_t* img; };
+static void freeSprites(SpriteSet& set) {
+  for (auto& c : set.dsc)
+    for (auto& d : c) {
+      free((void*)d.data);
+      d.data = nullptr;
+    }
+}
+
+struct Particle { float x, y, vy, ph, fr, amp, alpha, pulse; uint8_t color; int8_t sub; SpriteSet* set; lv_obj_t* img; };
 static Particle parts[N_PART];
 
 static float frand() { return (esp_random() & 0xFFFF) / 65535.0f; }
 
 static void resetParticle(Particle& p, bool anyY) {
+  bool big = p.set == &sprBig;
   p.x = frand() * SCREEN_W;
-  p.y = anyY ? frand() * SCREEN_H : SCREEN_H + SPR_H;
-  p.vy = -(0.12f + frand() * 0.3f);       // pixels per frame (20 frames/s)
+  p.y = anyY ? frand() * SCREEN_H : SCREEN_H + p.set->h;
+  p.vy = big ? -(0.08f + frand() * 0.12f) : -(0.14f + frand() * 0.24f);   // pixels per frame (25/s)
   p.ph = frand() * 6.28f;
-  p.fr = 0.01f + frand() * 0.02f;
-  p.amp = 0.15f + frand() * 0.3f;
-  p.alpha = 0.35f + frand() * 0.5f;
+  p.fr = 0.006f + frand() * 0.014f;
+  p.amp = big ? 0.12f + frand() * 0.2f : 0.15f + frand() * 0.3f;
+  p.alpha = big ? 0.30f + frand() * 0.30f : 0.45f + frand() * 0.45f;
   p.pulse = frand() * 6.28f;
 }
 // ---------------------------------------------------------------------
 //  UI
 // ---------------------------------------------------------------------
-static lv_obj_t *root = nullptr, *bgImg, *hh, *mm, *ss, *date, *dots[2], *pillRow;
+static lv_obj_t *root = nullptr, *hh, *mm, *ss, *date, *dots[2], *pillRow;
 static lv_timer_t* animTimer = nullptr;
 static bool        active = false;
 static bool        preview = false;   // opened from the settings: stays until touched
-static uint32_t    lastBg = 0, lastPills = 0;
+static uint32_t    lastPills = 0;
 static char        pillKey[256];
 
 static void onTap(lv_event_t*) { saver_hide(); }
@@ -227,17 +242,38 @@ static lv_obj_t* lbl(lv_obj_t* p, const lv_font_t* f, lv_color_t c) {
 void saver_build() {
   root = ui_box(lv_layer_sys(), 0, 0, SCREEN_W, SCREEN_H);
   lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_style_bg_color(root, lv_color_hex(0x05080A), 0);
+  lv_obj_set_style_bg_color(root, lv_color_hex(0x020406), 0);
   lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   lv_obj_add_event_cb(root, onTap, LV_EVENT_CLICKED, nullptr);
-  bgImg = lv_image_create(root);
-  lv_obj_set_pos(bgImg, 0, 0);
-  lv_obj_remove_flag(bgImg, LV_OBJ_FLAG_CLICKABLE);
+  // background: an 8 px wide dithered strip, tiled across the screen
+  if (makeBgStrip()) {
+    lv_obj_t* bg = lv_image_create(root);
+    lv_image_set_src(bg, &bgDsc);
+    lv_image_set_inner_align(bg, LV_IMAGE_ALIGN_TILE);
+    lv_obj_set_size(bg, SCREEN_W, SCREEN_H);
+    lv_obj_remove_flag(bg, LV_OBJ_FLAG_CLICKABLE);
+  }
+  // own picture from the SD card (over the gradient, hidden when not used)
+  photo = lv_image_create(root);
+  lv_obj_set_pos(photo, 0, 0);
+  lv_obj_remove_flag(photo, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(photo, LV_OBJ_FLAG_HIDDEN);
 
-  makeSprites(0, 34, 211, 238);    // cyan
-  makeSprites(1, 16, 185, 129);    // emerald
+  // glowing divider under the date: cyan in the middle, fading out to both sides
+  for (int side = 0; side < 2; side++) {
+    lv_obj_t* d = ui_box(root, side ? SCREEN_W / 2 : SCREEN_W / 2 - 170, DIVIDER_Y, 170, 2);
+    lv_obj_set_style_bg_color(d, side ? lv_color_hex(0x22D3EE) : lv_color_hex(0x10B981), 0);
+    lv_obj_set_style_bg_grad_color(d, side ? lv_color_hex(0x10B981) : lv_color_hex(0x22D3EE), 0);
+    lv_obj_set_style_bg_grad_dir(d, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_main_opa(d, side ? LV_OPA_80 : LV_OPA_0, 0);
+    lv_obj_set_style_bg_grad_opa(d, side ? LV_OPA_0 : LV_OPA_80, 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+  }
+
   for (int i = 0; i < N_PART; i++) {
     parts[i].img = lv_image_create(root);
+    parts[i].set = i < N_BIG ? &sprBig : &sprSmall;
     parts[i].color = i % 3 == 0 ? 1 : 0;
     parts[i].sub = -1;
     lv_obj_remove_flag(parts[i].img, LV_OBJ_FLAG_CLICKABLE);
@@ -245,8 +281,8 @@ void saver_build() {
   }
 
   // clock: HH : MM ss
-  hh = lbl(root, B120, C_TEXT);
-  mm = lbl(root, B120, C_TEXT);
+  hh = lbl(root, B120, lv_color_white());
+  mm = lbl(root, B120, lv_color_white());
   ss = lbl(root, S18, lv_color_hex(0x67C8D8));
   for (int i = 0; i < 2; i++) {
     dots[i] = ui_box(root, 0, 0, TW(16), 16);
@@ -258,7 +294,8 @@ void saver_build() {
   date = lbl(root, S14, lv_color_hex(0xB4BEC8));
   lv_obj_set_style_text_letter_space(date, 4, 0);
 
-  pillRow = ui_box(root, 0, PILL_Y - 50, SCREEN_W, PILL_H * 2 + 60);
+  // room for a second row above (5-8 printers)
+  pillRow = ui_box(root, 0, PILL_Y - 50 - (PILL_H + 8), SCREEN_W, PILL_H * 3 + 76);
   lv_obj_remove_flag(pillRow, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
 }
@@ -321,11 +358,11 @@ static void updatePills(bool force) {
   for (int i = 0; i < n; i++) {
     uint8_t s = list[i];
     JobState j = ui_job(s);
-    lv_color_t col = j == ST_IDLE ? C_TEXT : ui_state_color(s);
+    lv_color_t col = j == ST_IDLE ? lv_color_white() : ui_state_color(s);
     bool pct = jobActive(j);
     int row = i / 4, inRow = (row == rows - 1) ? n - row * 4 : perRow;
     int x0 = (SCREEN_W - (inRow * pw + (inRow - 1) * gap)) / 2;
-    int y = 50 + (rows - 1 - row) * 0 + row * (PILL_H + 8) - (rows - 1) * (PILL_H + 8);
+    int y = 50 + (PILL_H + 8) + row * (PILL_H + 8) - (rows - 1) * (PILL_H + 8);   // last row stays at PILL_Y
     lv_obj_t* p = ui_box(pillRow, x0 + (i % 4) * (pw + gap), y, pw, PILL_H);
     lv_obj_set_style_bg_color(p, lv_color_hex(0x0B1015), 0);
     lv_obj_set_style_bg_opa(p, LV_OPA_80, 0);
@@ -338,7 +375,7 @@ static void updatePills(bool force) {
     lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(dot, col, 0);
     lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    lv_obj_t* nm = ui_label(p, S14, C_TEXT, g_snapCfg[s].name);
+    lv_obj_t* nm = ui_label(p, S14, lv_color_white(), g_snapCfg[s].name);
     lv_obj_set_pos(nm, 28, pct ? 6 : 14);
     lv_obj_set_width(nm, pct ? 90 : pw - 40);
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
@@ -364,18 +401,23 @@ static void animate(lv_timer_t*) {
     p.y += p.vy;
     p.ph += p.fr;
     p.x += sinf(p.ph) * p.amp;
-    p.pulse += 0.04f;
-    if (p.y < -SPR_H) resetParticle(p, false);
+    p.pulse += 0.03f;
+    const int h = p.set->h;
+    if (p.y < -h) resetParticle(p, false);
+    if (p.x < -h) p.x += SCREEN_W + 2 * h;
+    else if (p.x > SCREEN_W + h) p.x -= SCREEN_W + 2 * h;
     float a = p.alpha * (0.65f + 0.35f * sinf(p.pulse));
     // whole-pixel position + the pre-rendered quarter-pixel variant
     float fx = floorf(p.x), fy = floorf(p.y);
-    int qx = (int)((p.x - fx) * SPR_SUB), qy = (int)((p.y - fy) * SPR_SUB);
-    int sub = qy * SPR_SUB + qx;
+    const int ns = p.set->sub;
+    int qx = (int)((p.x - fx) * ns), qy = (int)((p.y - fy) * ns);
+    int sub = qy * ns + qx;
     if (sub != p.sub) {
       p.sub = sub;
-      lv_image_set_src(p.img, &sprDsc[p.color][sub]);
+      const lv_image_dsc_t* d = &p.set->dsc[p.color][sub];
+      lv_image_set_src(p.img, d->data ? d : nullptr);
     }
-    lv_obj_set_pos(p.img, (int)fx - TW(SPR_H) / 2, (int)fy - SPR_H / 2);
+    lv_obj_set_pos(p.img, (int)fx - TW(h) / 2, (int)fy - h / 2);
     lv_obj_set_style_image_opa(p.img, (lv_opa_t)(a * 255), 0);
   }
   // colon dots pulse (2 s period)
@@ -397,9 +439,13 @@ void saver_show() {
   updateClock();
   updatePills(true);
   layoutClock();
-  if (!bgReady && !lv_image_get_src(bgImg)) startBgRender();   // first time: built in the background
+  photoLoad();                              // own background, if one is chosen
+  makeSprites(sprBig, 0, 34, 211, 238);     // cyan
+  makeSprites(sprBig, 1, 16, 185, 129);     // emerald
+  makeSprites(sprSmall, 0, 34, 211, 238);
+  makeSprites(sprSmall, 1, 16, 185, 129);
+  for (auto& p : parts) p.sub = -1;         // pick up the new images
   lv_obj_remove_flag(root, LV_OBJ_FLAG_HIDDEN);
-  lastBg = millis();
   if (!animTimer) animTimer = lv_timer_create(animate, 40, nullptr);
   else lv_timer_resume(animTimer);
 }
@@ -408,8 +454,12 @@ void saver_hide() {
   if (!active) return;
   active = false;
   preview = false;
+  photoFree();
   lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
   if (animTimer) lv_timer_pause(animTimer);
+  for (auto& p : parts) lv_image_set_src(p.img, nullptr);   // release the particle images
+  freeSprites(sprBig);
+  freeSprites(sprSmall);
   lv_display_trigger_activity(nullptr);
 }
 
@@ -418,9 +468,4 @@ void saver_update() {
   if (!active) return;
   updateClock();
   if (millis() - lastPills > 2000) { lastPills = millis(); updatePills(false); }
-  if (bgReady) {   // a new background is ready
-    bgReady = false;
-    if (lv_image_get_src(bgImg) != &bgDsc) lv_image_set_src(bgImg, &bgDsc);
-    lv_obj_invalidate(bgImg);
-  }
 }

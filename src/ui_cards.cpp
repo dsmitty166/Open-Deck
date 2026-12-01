@@ -235,7 +235,7 @@ static void buildCard(uint8_t s, int pos) {
   c.pos = pos;
   void* u = (void*)(intptr_t)s;
   lv_obj_t* k = ui_panel(grid, slotX(pos), slotY(pos), CARD_W, CARD_H);
-  lv_obj_set_style_radius(k, 16, 0);
+  lv_obj_set_style_radius(k, g_theme.radius, 0);
   c.card = k;
   lv_obj_add_flag(k, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(k, cardClick, LV_EVENT_CLICKED, u);
@@ -499,7 +499,7 @@ void cards_update(uint8_t s) {
   // idle: drawing of the printer instead of the symbol
   bool art = j == ST_IDLE;
   show(c.art, art);
-  if (art) lv_image_set_src(c.art, printer_art(g_snapCfg[s].model, THUMB_S));
+  if (art) lv_image_set_src(c.art, printer_pic(g_art[s], g_snapCfg[s].model, THUMB_S, printer_brand(s)));
   show(c.sym, sym != nullptr && !art);
   show(c.symTxt, sym != nullptr);
   show(c.symSub, sym != nullptr && sub[0]);

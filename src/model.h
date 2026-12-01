@@ -65,10 +65,22 @@ struct PrinterState {
   uint32_t version = 0;           // increases on every change
 };
 
+// Printer maker = which protocol is used. Stored next to the config (NVS key "k<slot>"),
+// so the PrinterConfig layout of existing installations stays unchanged.
+enum Brand : uint8_t {
+  BRAND_BAMBU,      // MQTT over TLS (8883), FTPS preview, SSDP search
+  BRAND_CREALITY,   // Creality OS (K1, K2, Hi, Ender-3 V3 KE, SparkX): WebSocket 9999, Moonraker preview
+  BRAND_PRUSA,      // PrusaLink (MK4/MK4S, MK3.9/3.5, XL, MINI+, Core One): HTTP + Digest login (beta)
+  BRAND_COUNT
+};
+const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa"
+
 struct PrinterSlot {
   bool          used = false;
   uint8_t       gen = 0;          // increases when the settings change -> reconnect
-  PrinterConfig cfg{};
+  uint8_t       brand = BRAND_BAMBU;
+  char          secret[48] = "";  // Prusa: PrusaLink password / API key (NVS key "w<slot>")
+  PrinterConfig cfg{};            // Creality: name + ip; Prusa: name, ip, serial = PrusaLink user name
 };
 
 struct Discovered {
@@ -77,6 +89,7 @@ struct Discovered {
   char     name[32];
   char     model[16];
   uint32_t seen;                  // millis()
+  uint8_t  brand;                 // Brand
 };
 #define MAX_DISCOVERED 12
 
@@ -95,6 +108,11 @@ struct Settings {
   uint8_t saverMin;               // 0 = screensaver off
   uint16_t finishKeepMin;         // show "Finished"/"Failed" this long, then "Idle" (0 = until next print)
   char    appName[48];            // shown in the top bar and on the screensaver
+  uint8_t theme;                  // ThemeId (ui.h)
+  uint8_t bright;                 // screen brightness in % (40-100; drawn darker, the backlight is on/off only)
+  uint8_t nightMode;              // 0 off, 1 darker, 2 screen off (tap to wake)
+  uint8_t nightFrom, nightTo;     // hours
+  char    saverBg[40];            // screensaver background: "" standard, "*" random, else file in /sd/backgrounds
 };
 
 extern SemaphoreHandle_t g_mtx;
@@ -111,6 +129,8 @@ extern volatile bool g_discoverFast;         // add-printer screen open: search 
 extern volatile bool g_ipChanged;            // a printer got a new IP -> save
 extern Settings     g_set;
 extern uint32_t     g_ack[MAX_PRINTERS];     // job key of the dismissed "Finished"/"Failed" message
+extern uint8_t      g_art[MAX_PRINTERS];     // chosen printer picture (PrinterPic, 0 = from the model)
+void storage_save_art(uint8_t slot);
 
 // ---- storage.cpp ----
 void storage_load();
@@ -121,15 +141,48 @@ void storage_delete_printer(uint8_t slot);
 void storage_save_order();
 bool storage_check_order();   // every used slot exactly once; repairs and returns true if not
 void storage_save_ack(uint8_t slot);
-int  printers_add(const PrinterConfig& c);   // slot or -1 when full
-void printers_update(uint8_t slot, const PrinterConfig& c);
-void printers_remove(uint8_t slot);
+int  printers_add(const PrinterConfig& c, uint8_t brand, const char* secret = "");   // slot or -1 when full
+void printers_update(uint8_t slot, const PrinterConfig& c, uint8_t brand, const char* secret = "");
+inline uint8_t printer_brand(uint8_t slot) { return g_slots[slot].brand; }
+void printers_remove(uint8_t slot, const char* why);   // why: shown in the log
 
 // ---- helpers (storage.cpp) ----
 const char* stateLabel(JobState s);
 bool        jobActive(JobState s);           // preparing / printing / paused
 const char* modelName(const char* code);     // "C12" -> "P1S"
 void        cleanModelName(const char* in, char* out, size_t n);
+
+// ---- creality.cpp (called from the network task) ----
+void cr_tick(uint8_t slot, const PrinterConfig& pc);   // connect when due, otherwise read
+void cr_close(uint8_t slot, ConnState st);
+void cr_reset(uint8_t slot);                           // settings changed: forget everything
+bool cr_command(uint8_t slot, const char* json);
+
+void backup_mark();   // backup.cpp: printers / settings changed -> SD backup in a few seconds
+
+// ---- sdcard.cpp (optional microSD, mounted at /sd) ----
+bool     sd_mount();
+bool     sd_ok();
+uint8_t* sd_read(const char* path, size_t& len, size_t maxLen);   // PSRAM buffer, caller frees
+bool     sd_write(const char* path, const uint8_t* data, size_t len);
+int      sd_list_backgrounds(char names[][40], int max);
+void     sd_trim_cache(int maxFiles);
+void     sd_info(char* out, size_t n);   // size, free space, cached previews
+int      sd_clear_cache();               // returns the number of deleted files
+
+// ---- prusa.cpp (own task: HTTP requests block) ----
+void prusa_start();
+void prusa_command(uint8_t slot, const char* cmd);     // "pause", "resume", "stop"
+
+// ---- discover.cpp: network search for Creality / Prusa (while the add-printer sheet is open) ----
+void discover_start();
+void discover_check(const char* ip);   // test one address (serial command)
+
+// ---- http_util.cpp ----
+// returns the HTTP status (or < 0 when the printer is not reachable); body into out (max bytes)
+int http_request(const char* ip, uint16_t port, const char* method, const char* path, const char* user,
+                 const char* pass, uint8_t* out, size_t max, size_t* outLen, char* ctype, size_t ctypeLen,
+                 uint32_t timeoutMs = 5000);
 
 // ---- net.cpp ----
 void net_start();
@@ -158,6 +211,8 @@ void thumb_forget(uint8_t slot);
 extern bool g_demo;                 // test mode active: sample printers, no WiFi, nothing saved
 void demo_setup();
 void demo_tick();
+void demo_hold(int step);           // stop cycling and show this step (-1: cycle again)
+bool demo_held();
 void storage_set_demo(bool on);     // takes effect after a restart
 
 // ---- camera.cpp ----

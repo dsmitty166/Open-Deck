@@ -1,114 +1,141 @@
 # Open Deck
 
-A local overview of all your Bambu Lab printers on a 7" touchscreen. It works on your own network only: no cloud, no account, no internet connection needed.
+**All your 3D printers at a glance on a 7" touchscreen.** Progress, time left, preview image, temperatures, filament, pause and stop, for Bambu Lab, Creality and Prusa printers.
 
-Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480, ESP32-S3 with 16 MB flash and 8 MB PSRAM).
+Open Deck runs **only in your own network**: no cloud, no account, no Raspberry Pi, no Home Assistant, no internet connection needed. One ESP32 display talks to the printers directly.
+
+Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB flash, 8 MB PSRAM). Install it from the browser in two minutes: **https://mateomodar.github.io/Open-Deck/**
+
+![Printer overview](docs/screenshots/printers.png)
+
+| | |
+|---|---|
+| ![Detail page](docs/screenshots/detail.png) | ![Screensaver clock](docs/screenshots/saver.png) |
+| **Detail page:** temperatures, speed, fans, light, pause / stop | **Screensaver** with the status of every printer |
+| ![All card states](docs/screenshots/printers-states.png) | ![Filament page](docs/screenshots/filament.png) |
+| **Card states:** failed, idle, offline, wrong access code | **Filament:** all AMS slots of a printer |
+| ![Look White](docs/screenshots/look-white.png) | ![Look Colorful](docs/screenshots/look-colorful.png) |
+| **Look "White"** | **Look "Colorful"** |
+| ![Look Prusa](docs/screenshots/look-prusa.png) | ![Own screensaver background](docs/screenshots/saver-photo.png) |
+| **Look "Prusa"** | **Own screensaver background** from the SD card |
+| ![Printer settings](docs/screenshots/printer-form.png) | |
+| **Printer settings:** maker, connection, picture on the card | |
+
+*Screenshots taken directly from the display (`tools/screenshot.py`).*
+
+## Supported printers
+
+| Maker | Models | Connection (local) | Status |
+|---|---|---|---|
+| **Bambu Lab** | X1 / X1C / X1E, P1P, P1S, A1, A1 mini, H2D, H2S, H3C | MQTT over TLS; serial number + LAN access code; found automatically | tested |
+| **Creality** | K1 / K1C / K1 Max / K1 SE, K2 / K2 Pro / K2 Plus, Hi, Ender-3 V3 KE / Plus, SparkX i7 (Creality OS) | WebSocket on port 9999, preview over Moonraker (port 7125); only the IP address | tested on SparkX i7 |
+| **Prusa** | MK4 / MK4S, MK3.9 / MK3.5, XL, MINI+, Core One (PrusaLink) | PrusaLink HTTP API, user `maker` + password from the printer menu (or an API key) | **beta, untested** |
+
+**Prusa owners wanted:** the Prusa support is written from the official PrusaLink API but has not been tested on a printer yet. If you can help, see [docs/prusa-beta-testers.md](docs/prusa-beta-testers.md).
 
 ## Features
 
-- **Up to 8 printers** as cards, 4 per row. Hold the 6 dots on a card and drag it to change the order.
-- **Status at a glance.** The card edge color shows the state:
+**Overview**
+- Up to **8 printers** as cards, 4 per row, scroll for more. Hold the 6 dots on a card and drag it to change the order.
+- The **card edge color** shows the state: green printing / preparing, yellow paused, red failed, blue finished, white idle, orange wrong access code, no edge offline.
+- **Progress ring** with the **preview image** of the model (in color), time left and finish time.
+- Buttons right on the card: **Resume**, **Dismiss** (finished / failed), **Edit printer** (wrong access code).
+- A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
 
-  | State | Edge color |
-  |---|---|
-  | Printing / preparing | green |
-  | Paused | yellow |
-  | Failed | red |
-  | Finished | blue |
-  | Idle | white |
-  | Wrong access code | orange |
-  | Offline | no edge |
+**Details and control**
+- Detail page: nozzle, bed and chamber temperature, fans, print speed (4 steps), light, pause / resume / stop.
+- Loaded filament colors; **Filament page** with all AMS slots of a printer.
+- **Camera snapshot** for printers with a snapshot camera (Bambu A1 / P1, Creality K1 series, Prusa with a camera on PrusaLink).
+- **History** of finished and failed prints with **statistics**: number of prints, success rate, print time, per printer.
 
-- **Progress ring** with a preview image of the model, the time left and the finish time.
-- **Card buttons:** Resume, Dismiss, and Edit printer for a wrong access code.
-- **Detail page:**
-  - temperatures (nozzle, bed, chamber), print speed, light
-  - pause / resume / stop
-  - loaded filament colors
-- **Filament page** with all AMS slots of one printer.
-- **History page.**
-- **Setup on the touchscreen:**
-  - WiFi with an on-screen keyboard
-  - automatic printer search (SSDP), or manual entry
-- **Screensaver clock** when no print is running.
-- **Firmware updates over WiFi** (OTA).
-- **Test mode** in Settings: 8 sample printers that step through all states.
+**Display**
+- **4 looks:** Bambu Lab (dark, green), White, Prusa (dark, orange), Colorful.
+- **Screensaver clock** when nothing is printing: glowing particles, date, one pill per printer. The moon button in the top bar starts it right away.
+- **Brightness** (100–40 %) and **night mode** (darker, or screen off and tap to wake) for a time window.
+- Text fields with cursor, tap to place it; names start with a capital letter like on a phone.
+
+**SD card (optional, FAT32)**
+- **Own screensaver backgrounds:** put JPG files into `/backgrounds` on the card and pick one (or "Random") in Settings → SD card.
+- **Preview images are kept on the card:** after a restart they do not have to be downloaded from the printer again.
+- **Automatic backup** of printers and settings (`/opendeck/backup.json`), **Restore** in the settings. If a printer is missing on the display but in the backup, Open Deck asks at start whether to restore it.
+
+**Setup and updates**
+- Everything is set up on the touchscreen: WiFi with on-screen keyboard, printers via network search or manual entry.
+- **Web installer** for the first install and updates, **firmware updates over WiFi** (OTA).
+- **Test mode** in the settings: 8 sample printers that step through every state.
 
 ## What you need
 
-- Waveshare ESP32-S3-Touch-LCD-7.
-- A USB-C cable. Use the port labelled **UART**.
-- A PC with [VS Code](https://code.visualstudio.com/) and the **PlatformIO** extension, or PlatformIO Core (`pip install platformio`). Git must be installed.
-- For each printer:
-  - its IP address (found automatically in most networks)
-  - the serial number
-  - the **access code** (printer screen → Settings → Network / LAN)
+- **Waveshare ESP32-S3-Touch-LCD-7** and a USB-C **data** cable (port labelled **UART**).
+- Chrome or Edge on a computer (for the web installer).
+- Optional: a microSD card (FAT32) for backgrounds, preview cache and backups.
+- Per printer:
 
-  The printer and the display must be on the same network. Depending on the printer firmware, LAN access for third-party tools may need **LAN Only Mode** and/or **Developer Mode** to be switched on in the printer settings.
+  | Maker | You need |
+  |---|---|
+  | Bambu Lab | serial number and **LAN access code** (printer screen → Settings → Network / WLAN). LAN Only mode is not needed. |
+  | Creality | the **IP address** (printer screen → Settings → Network) |
+  | Prusa | IP address, PrusaLink user `maker` and the **password** (printer → Settings → Network → PrusaLink) |
 
-## Install from the browser (easiest)
+  Printer and display must be in the same network.
 
-Open the **web installer** with Chrome or Edge on a desktop computer:
-**https://mateomodar.github.io/Open-Deck/**
+## Install
 
-Connect the display with the **UART** USB-C port, click **Connect & install** and choose the serial port. For a first install, choose to erase the device. For an update, leave erase off to keep WiFi and printers.
+### From the browser (easiest)
+
+1. Open **https://mateomodar.github.io/Open-Deck/** in Chrome or Edge.
+2. Connect the display with the **UART** USB-C port, click **Connect & install** and choose the serial port.
+3. First install: choose **erase**. Update: leave erase off, WiFi and printers stay.
 
 If no port shows up, install the [CH343 USB driver](https://www.wch-ic.com/downloads/CH343SER_ZIP.html).
 
-## Build it yourself (PlatformIO)
+### Build it yourself (PlatformIO)
 
-1. Clone or download this repository.
-2. Open the folder in VS Code with PlatformIO, or open a terminal in it.
-3. Connect the display to the **UART** USB-C port.
-4. Build and upload:
+1. Clone this repository and open it in VS Code with PlatformIO (or use PlatformIO Core; Git must be installed).
+2. Connect the display to the **UART** port and run `pio run -t upload`.
 
-   ```
-   pio run -t upload
-   ```
+The first build rebuilds ESP-IDF with display-optimized settings and takes **10–20 minutes**; later builds take under a minute.
 
-   In VS Code, click the PlatformIO "Upload" arrow instead.
-
-The first build rebuilds ESP-IDF with display-optimized settings and takes **10–20 minutes**. Later builds take under a minute.
-
-### Windows notes
-
-Some ESP-IDF files have very long paths. If the build fails with "file not found" or path errors, move the PlatformIO folder to a short path before the first build:
-
-```powershell
-setx PLATFORMIO_CORE_DIR C:\pio\core
-```
-
-Then open a new terminal. Also keep the project itself out of cloud-synced folders such as OneDrive or Nextcloud: the build creates several GB of files in `.pio/`.
+**Windows:** some ESP-IDF paths are very long. If the build fails with path errors, run `setx PLATFORMIO_CORE_DIR C:\pio\core`, open a new terminal and build again. Keep the project out of cloud-synced folders (OneDrive, Nextcloud): `.pio/` gets several GB big.
 
 ## First start
 
 1. Choose your WiFi and enter the password.
-2. Go to **Settings → Add Printer**. Printers found on the network are listed. Tap one and enter the access code (and the serial number if it is not filled in). If your printer is not found, enter its details manually.
-3. Optional:
-   - rename the dashboard
-   - set the time zone
-   - set the screensaver delay
+2. **Settings → Add Printer.** Bambu Lab printers in your network are listed right away; Creality and Prusa printers are searched too (this takes longer). Tap a printer, or use **Enter manually**: choose the maker, then fill in the fields.
+3. Optional in the settings: dashboard name, time zone, screensaver, look, brightness, night mode.
 
-Everything is stored on the display itself.
+All settings are stored on the display (and on the SD card, if one is inserted).
 
-### Model preview image
+### Preview image
 
-The preview is read from the print file on the printer. The printer must keep the sent file on its storage:
+- **Bambu Lab:** the image is read from the print file on the printer, so the printer must keep the file: printers with SD card / USB stick usually do; for **H2D / H2S** insert a USB stick and enable **"Store sent files on external storage"**.
+- **Creality:** read from the G-code over Moonraker (port 7125).
+- **Prusa:** the thumbnail from PrusaLink.
 
-- **Printers with an SD card or USB stick:** the file is usually there.
-- **H2D / H2S and similar:** insert a USB stick and enable **"Store sent files on external storage"** in the printer settings.
+Without a stored file the card shows ring and time, but no picture.
 
-Without stored files the card shows the ring and the time but no picture.
+## SD card
+
+Format the card as **FAT32** and insert it before switching the display on. Open Deck creates these folders:
+
+| Folder / file | Content |
+|---|---|
+| `/backgrounds/` | your screensaver backgrounds: **JPG** (baseline, not progressive), any size; they are scaled to fill the screen and darkened a little so the clock stays readable |
+| `/opendeck/cache/` | preview images of print jobs (the newest 60; "Clear previews" in the settings deletes them) |
+| `/opendeck/backup.json` | backup of printers and settings, updated automatically a few seconds after a change |
+
+**The backup file contains your WiFi password and the printers' access codes / passwords in plain text.** Keep the card at home, and don't share the file.
 
 ## Updates over WiFi
 
-After the first USB upload the display appears on the network as `open-deck`:
+After the first install the display appears in the network as `open-deck`: `pio run -t upload --upload-port open-deck.local`. To protect updates, set `OTA_PASSWORD` in `src/config.h` before building.
 
-```
-pio run -t upload --upload-port open-deck.local
-```
+## Troubleshooting
 
-To protect updates, set `OTA_PASSWORD` in `src/config.h` before building.
+- **Serial log:** connect USB and open a serial monitor at 115200 baud (`pio device monitor`). Every start prints why the display started (power on, crash, watchdog …) and the stored printers.
+- **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
+- **"Wrong code":** Bambu access code or PrusaLink password is wrong; tap **Edit printer** on the card.
+- **Camera:** printers that only stream video (Bambu X1 / H2, Creality K2 / SparkX) are not supported; decoding video is too heavy for the display.
 
 ## Settings at build time (`src/config.h`)
 
@@ -116,54 +143,58 @@ To protect updates, set `OTA_PASSWORD` in `src/config.h` before building.
 |---|---|
 | `OTA_HOSTNAME` | network name for updates |
 | `OTA_PASSWORD` | optional update password |
-| `DEFAULT_TZ` | time zone at first start (changeable in Settings) |
+| `DEFAULT_TZ` | time zone at first start (changeable in the settings) |
 | `MAX_PRINTERS` | 8 |
-| `DEFAULT_APP_NAME` | name in the top bar (changeable in Settings) |
+| `DEFAULT_APP_NAME` | name in the top bar (changeable in the settings) |
 | `DEBUG_MQTT` | 1 = print every printer report to the serial monitor |
 
-The file holds no personal data. WiFi and printers are entered on the touchscreen.
+The file holds no personal data: WiFi and printers are entered on the touchscreen.
 
-## Project layout
+## For developers
+
+### Project layout
 
 | Path | Content |
 |---|---|
 | `src/board.cpp` | RGB panel driver (double frame buffer, bounce buffers), GT911 touch, CH422G IO expander |
-| `src/net.cpp` | WiFi, printer search (SSDP), MQTT over TLS, status parsing, commands |
-| `src/thumb.cpp` | Preview image from the print file over FTPS |
-| `src/camera.cpp` | Camera snapshot (A1 / P1 series) |
-| `src/storage.cpp` | Settings and printers in NVS flash |
-| `src/ui_*.cpp`, `src/saver.cpp` | User interface and screensaver |
-| `src/printer_art.cpp` | Drawn printer and icon graphics |
-| `src/font_*.c` | Embedded fonts |
-| `include/lv_conf.h` | LVGL settings |
-| `platformio.ini` | Build settings, including the ESP-IDF tuning |
-| `web/` | Web installer page (ESP Web Tools) and its manifest script |
-| `.github/workflows/build.yml` | Builds the firmware on GitHub and publishes the web installer |
+| `src/net.cpp` | WiFi, Bambu Lab search (SSDP), MQTT over TLS, status parsing, commands |
+| `src/creality.cpp` | Creality OS driver (WebSocket) |
+| `src/prusa.cpp`, `src/http_util.cpp` | PrusaLink driver; small HTTP client with Digest login |
+| `src/discover.cpp` | network search for Creality / Prusa |
+| `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink), SD cache |
+| `src/camera.cpp` | camera snapshots |
+| `src/storage.cpp`, `src/backup.cpp`, `src/sdcard.cpp` | settings in NVS flash, SD backup, SD card |
+| `src/ui_*.cpp`, `src/saver.cpp`, `src/ui_theme.cpp` | user interface, screensaver, looks |
+| `src/printer_art.cpp` | drawn printer pictures and icons |
+| `src/serial_cmd.cpp`, `tools/screenshot.py` | USB commands and screenshots (testing, documentation) |
+| `web/`, `.github/workflows/build.yml` | web installer; GitHub build and release |
+| `include/lv_conf.h`, `platformio.ini` | LVGL and build settings (incl. ESP-IDF tuning) |
 
-## Releases (for maintainers)
+### Screenshots and USB commands
 
-Every push to `main` builds the firmware on GitHub and updates the web installer.
+With the display on USB (close any serial monitor first):
 
-To publish a new version:
+```
+pip install pyserial
+python tools/screenshot.py COM8 overview.png
+python tools/screenshot.py COM8 detail.png "detail 0"
+```
 
-1. Raise `FW_VERSION` in `src/config.h`.
-2. Commit and push.
-3. Create a tag such as `v0.2.0`, for example in GitHub Desktop under History → right-click → Create Tag, then push it.
+Commands that can run before the picture is taken, or in any serial monitor:
+- `tab 0`–`tab 3`, `detail N`, `filament N`, `edit N`, `add`, `name`, `saver`, `close`, `scroll Y`
+- `tap X Y` (simulated touch), `mem` (memory and stack)
+- test mode: `demo 1|0`, `docs 1` (plain top bar), `hold N` (fixed sample states)
+- `theme N`, `set bright|nmode|nfrom|nto|sbg …`, `backup`
 
-The tag creates a GitHub release with `firmware.factory.bin` (complete image) and `firmware.bin` (update only) attached.
+The full list is at the top of `src/serial_cmd.cpp`. Pictures are stretched to 862×480 because the panel's pixels are not square.
 
-One-time setup: **Settings → Pages → Source: GitHub Actions**.
+### Releases
 
-Serial log: `pio device monitor` (115200 baud).
-
-## Limitations
-
-- The camera snapshot works only on printers with the snapshot camera port (A1 / P1 series). H2 / X1 series use a video stream that is not supported.
-- The preview image needs the print file on the printer's storage (see above).
+Every push to `main` builds the firmware on GitHub and updates the web installer. For a new version: raise `FW_VERSION` in `src/config.h`, commit, push, then create and push a tag like `v0.2.0`. The tag creates a GitHub release with `firmware.factory.bin` (complete image) and `firmware.bin` (update only). One-time setup: repository **Settings → Pages → Source: GitHub Actions**.
 
 ## License
 
-Open Deck is free for **noncommercial use** under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). This covers personal use, hobby projects, research, schools and nonprofit organizations. You may build it, change it and share it, as long as it is not for commercial purposes and the license notice is kept. Selling it, or using it in a commercial product or service, needs separate permission from the author.
+Open Deck is free for **noncommercial use** under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): personal use, hobby projects, research, schools and nonprofit organizations. You may build it, change it and share it, as long as it is not for commercial purposes and the license notice is kept. Selling it, or using it in a commercial product or service, needs separate permission from the author.
 
 Third-party parts keep their own licenses:
 
@@ -172,4 +203,4 @@ Third-party parts keep their own licenses:
 - Libraries (downloaded at build time): LVGL (MIT), ArduinoJson (MIT).
 - Web installer: ESP Web Tools (Apache License 2.0), loaded from a CDN.
 
-Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab. "Bambu Lab" and the printer names are trademarks of their owner.
+Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality or Prusa Research. All product names are trademarks of their owners.

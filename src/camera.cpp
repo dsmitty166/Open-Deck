@@ -142,14 +142,39 @@ static bool fetchFrame(const PrinterConfig& pc) {
   return ok;
 }
 
+// Creality K1 series (and others with an MJPEG streamer): one JPEG from port 8080.
+// K2 and SparkX only offer a WebRTC video stream (H.264): too heavy to decode here.
+// Prusa: PrusaLink's camera snapshot, when a camera is connected locally and sends JPEG.
+static bool fetchHttpSnapshot(const PrinterConfig& pc, uint8_t brand, const char* secret) {
+  const size_t MAXN = 1024 * 1024;
+  uint8_t* jpg = (uint8_t*)heap_caps_malloc(MAXN, MALLOC_CAP_SPIRAM);
+  if (!jpg) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
+  size_t n = 0;
+  int st = brand == BRAND_CREALITY
+               ? http_request(pc.ip, 8080, "GET", "/?action=snapshot", "", "", jpg, MAXN, &n, nullptr, 0, 6000)
+               : http_request(pc.ip, 80, "GET", "/api/v1/cameras/snap", pc.serial, secret, jpg, MAXN, &n, nullptr, 0, 8000);
+  bool ok = false;
+  if (st == 200 && n > 100 && jpg[0] == 0xFF && jpg[1] == 0xD8) ok = decodeJpeg(jpg, n, reqMaxW, reqMaxH);
+  else if (st < 0 && brand == BRAND_CREALITY) strlcpy(camMsg, "This printer only streams video - no snapshot", sizeof(camMsg));
+  else if (st == 200) strlcpy(camMsg, "Camera picture format not supported", sizeof(camMsg));
+  else strlcpy(camMsg, "No camera found on this printer", sizeof(camMsg));
+  free(jpg);
+  return ok;
+}
+
 static void camTask(void*) {
   PrinterConfig pc;
+  uint8_t brand;
+  char secret[48];
   LOCK();
   pc = g_slots[reqSlot].cfg;
+  brand = g_slots[reqSlot].brand;
+  strlcpy(secret, g_slots[reqSlot].secret, sizeof(secret));
   UNLOCK();
   camMsg[0] = 0;
   uint32_t t0 = millis();
-  bool ok = !g_demo && WiFi.status() == WL_CONNECTED && fetchFrame(pc);
+  bool ok = !g_demo && WiFi.status() == WL_CONNECTED &&
+            (brand == BRAND_BAMBU ? fetchFrame(pc) : fetchHttpSnapshot(pc, brand, secret));
   if (g_demo) strlcpy(camMsg, "Not available in test mode", sizeof(camMsg));
   Serial.printf("[%s] camera snapshot %s in %lu ms %s\n", pc.name, ok ? "ok" : "failed", (unsigned long)(millis() - t0), camMsg);
   camState = ok ? 2 : 3;

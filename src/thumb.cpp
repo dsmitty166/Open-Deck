@@ -15,6 +15,7 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/net_sockets.h>
+#include <mbedtls/base64.h>
 #include <lvgl.h>
 #define LODEPNG_NO_COMPILE_CPP
 #include <libs/lodepng/lodepng.h>
@@ -337,9 +338,10 @@ static uint8_t* scaleTo(const uint8_t* src, unsigned w, unsigned h, int d) {
           r += s[0] * al; g += s[1] * al; b += s[2] * al; a += al; n++;
         }
       uint8_t* o = out + ((oy + y) * dw + ox + x) * 4;
-      if (a) {   // grayscale: the model pictures are shown black and white
-        uint32_t lum = ((r / a) * 77 + (g / a) * 150 + (b / a) * 29) >> 8;
-        o[0] = o[1] = o[2] = (uint8_t)lum;
+      if (a) {   // original colors (LVGL order: B, G, R, A)
+        o[0] = (uint8_t)(b / a);
+        o[1] = (uint8_t)(g / a);
+        o[2] = (uint8_t)(r / a);
       }
       o[3] = n ? a / n : 0;
     }
@@ -354,15 +356,48 @@ static int plateFromPath(const char* f) {
   return 1;
 }
 
+// preview cache on the SD card: the PNG of a job is kept, so after a restart it does not
+// have to be downloaded again (for big print files that takes a while)
+static char cacheSave[64];   // set while a download runs: decodeDeliver stores the PNG here
+
+static void cachePathFor(const char* key, char* out, size_t n) {
+  uint32_t h = 2166136261u;
+  for (const char* p = key; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+  snprintf(out, n, "/sd/opendeck/cache/%08lx.png", (unsigned long)h);
+}
+
+static bool decodeDeliver(uint8_t slot, const uint8_t* png, size_t len);
+
+static bool fromCache(uint8_t slot, const char* path) {
+  if (!sd_ok()) return false;
+  size_t len;
+  uint8_t* png = sd_read(path, len, 1024 * 1024);
+  if (!png) return false;
+  bool ok = decodeDeliver(slot, png, len);
+  free(png);
+  return ok;
+}
+
 // PNG in memory -> three scaled images for the UI
 static bool decodeDeliver(uint8_t slot, const uint8_t* png, size_t len) {
+  if (cacheSave[0] && sd_ok() && len < 1024 * 1024) {   // downloaded: keep a copy on the SD card
+    if (sd_write(cacheSave, png, len)) sd_trim_cache(60);
+    cacheSave[0] = 0;
+  }
   // Note: LVGL's copy of lodepng returns an lv_draw_buf_t* (not the raw pixels).
   // The pixels (R,G,B,A per pixel) are in ->data. Reading the struct itself as pixels
   // gave a noisy band at the top and a shifted picture.
   unsigned char* out = nullptr;
   unsigned w, h;
   unsigned err = lodepng_decode32(&out, &w, &h, png, len);
-  if (err || !out) { Serial.printf("PNG error %u\n", err); return false; }
+  if (err || !out) {
+    unsigned pw = len > 24 ? (png[16] << 24 | png[17] << 16 | png[18] << 8 | png[19]) : 0;
+    unsigned ph = len > 24 ? (png[20] << 24 | png[21] << 16 | png[22] << 8 | png[23]) : 0;
+    Serial.printf("PNG error %u (%s): %u x %u, %u bytes; PSRAM free %u, largest block %u\n", err,
+                  lodepng_error_text(err), pw, ph, (unsigned)len, heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                  heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    return false;
+  }
   lv_draw_buf_t* db = (lv_draw_buf_t*)out;
   const uint8_t* rgba = db->data;
   uint8_t* s = scaleTo(rgba, w, h, THUMB_S);
@@ -499,6 +534,110 @@ static bool fetchThumb(uint8_t slot, const PrinterConfig& pc, const char* gcodeF
   return ok;
 }
 
+// ---------------------------------------------------------------------
+//  Creality: slicers put the preview into the G-code file itself, as base64 PNG between
+//  "; thumbnail begin 300x300 12345" and "; thumbnail end" near the top. The file is read
+//  over Moonraker's HTTP API (port 7125, no password), only the first 128 KB.
+// ---------------------------------------------------------------------
+static void urlEncodePath(const char* in, char* out, size_t n) {
+  static const char* hex = "0123456789ABCDEF";
+  size_t o = 0;
+  for (; *in && o + 4 < n; in++) {
+    unsigned char ch = *in;
+    if (isalnum(ch) || strchr("/-_.~", ch)) out[o++] = ch;
+    else { out[o++] = '%'; out[o++] = hex[ch >> 4]; out[o++] = hex[ch & 15]; }
+  }
+  out[o] = 0;
+}
+
+static bool fetchCrealityThumb(uint8_t slot, const PrinterConfig& pc, const char* file) {
+  // "/usr/data/printer_data/gcodes/Benchy.gcode" -> "Benchy.gcode" (relative to the gcodes folder)
+  const char* rel = strstr(file, "gcodes/");
+  rel = rel ? rel + 7 : (file[0] == '/' ? file + 1 : file);
+  char enc[320];
+  urlEncodePath(rel, enc, sizeof(enc));
+  WiFiClient cl;
+  if (!cl.connect(pc.ip, 7125, 1500)) {
+    Serial.printf("[%s] preview: Moonraker (port 7125) not reachable\n", pc.name);
+    return false;
+  }
+  cl.printf("GET /server/files/gcodes/%s HTTP/1.1\r\nHost: %s:7125\r\nRange: bytes=0-131071\r\nConnection: close\r\n\r\n",
+            enc, pc.ip);
+  const size_t MAXN = 131072 + 2048;
+  char* buf = (char*)heap_caps_malloc(MAXN + 1, MALLOC_CAP_SPIRAM);
+  if (!buf) { cl.stop(); return false; }
+  size_t n = 0;
+  uint32_t t0 = millis();
+  while (n < MAXN && millis() - t0 < 8000 && (cl.connected() || cl.available())) {
+    int av = cl.available();
+    if (av <= 0) { delay(5); continue; }
+    int r = cl.read((uint8_t*)buf + n, min((size_t)av, MAXN - n));
+    if (r > 0) n += r;
+  }
+  cl.stop();
+  buf[n] = 0;
+  char* body = strstr(buf, "\r\n\r\n");
+  bool ok = false;
+  if (body && (strstr(buf, " 200") || strstr(buf, " 206"))) {
+    body += 4;
+    // the largest PNG thumbnail in the file
+    // "; thumbnail begin 300x300 n" (Orca, Cura, PrusaSlicer) or "; png begin 300*300 n" (Creality Print);
+    // "; thumbnail_JPG begin" / "_QOI" are other formats and do not match
+    char *best = nullptr, *bestEnd = nullptr;
+    long bestArea = 0;
+    static const char* const MARK[2][2] = { { "thumbnail begin", "thumbnail end" }, { "png begin", "png end" } };
+    for (auto& mk : MARK) {
+      size_t ml = strlen(mk[0]);
+      for (char* p = strstr(body, mk[0]); p; p = strstr(p + 1, mk[0])) {
+        int w = 0, h = 0;
+        char sep;
+        sscanf(p + ml, " %d%c%d", &w, &sep, &h);
+        char* data = strchr(p, '\n');
+        char* end = data ? strstr(data, mk[1]) : nullptr;
+        if (!end) break;
+        if ((long)w * h > bestArea) { bestArea = (long)w * h; best = data + 1; bestEnd = end; }
+      }
+    }
+    if (best) {
+      // collect the base64 text without "; " and line breaks
+      size_t o = 0;
+      for (char* q = best; q < bestEnd; q++)
+        if (isalnum((unsigned char)*q) || *q == '+' || *q == '/' || *q == '=') best[o++] = *q;
+      size_t pngLen = 0;
+      uint8_t* png = (uint8_t*)heap_caps_malloc(o, MALLOC_CAP_SPIRAM);
+      if (png && mbedtls_base64_decode(png, o, &pngLen, (const unsigned char*)best, o) == 0)
+        ok = decodeDeliver(slot, png, pngLen);
+      free(png);
+    } else {
+      Serial.printf("[%s] preview: no thumbnail in the first 128 KB of the G-code\n", pc.name);
+    }
+  } else {
+    Serial.printf("[%s] preview: Moonraker could not read %s\n", pc.name, rel);
+  }
+  free(buf);
+  if (ok) Serial.printf("[%s] preview read from the G-code\n", pc.name);
+  return ok;
+}
+
+// Prusa: PrusaLink serves the slicer's thumbnail as PNG (path from /api/v1/job, refs.thumbnail)
+static bool fetchPrusaThumb(uint8_t slot, const PrinterConfig& pc, const char* path) {
+  if (!path[0]) return false;
+  char secret[48];
+  LOCK();
+  strlcpy(secret, g_slots[slot].secret, sizeof(secret));
+  UNLOCK();
+  const size_t MAXN = 512 * 1024;
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(MAXN, MALLOC_CAP_SPIRAM);
+  if (!buf) return false;
+  size_t n = 0;
+  char ctype[48];
+  int st = http_request(pc.ip, 80, "GET", path, pc.serial, secret, buf, MAXN, &n, ctype, sizeof(ctype), 8000);
+  bool ok = st == 200 && n > 8 && buf[0] == 0x89 && buf[1] == 'P' && decodeDeliver(slot, buf, n);
+  if (!ok) Serial.printf("[%s] preview: PrusaLink %s -> %d (%s, %u bytes)\n", pc.name, path, st, ctype, (unsigned)n);
+  free(buf);
+  return ok;
+}
+
 static void thumbTask(void*) {
   vTaskDelay(pdMS_TO_TICKS(8000));
   for (;;) {
@@ -513,10 +652,12 @@ static void thumbTask(void*) {
       PrinterConfig pc;
       char gf[128], st[96];
       bool want;
+      uint8_t brand;
       LOCK();
       const PrinterState& s = g_state[i];
       want = g_slots[i].used && s.conn == CONN_ONLINE && s.hasData && s.state != ST_IDLE && s.subtask[0];
       pc = g_slots[i].cfg;
+      brand = g_slots[i].brand;
       strlcpy(gf, s.gcodeFile, sizeof(gf));
       strlcpy(st, s.subtask, sizeof(st));
       UNLOCK();
@@ -531,7 +672,21 @@ static void thumbTask(void*) {
         failCount[i] = 0;
         deliver(i, nullptr, nullptr, nullptr);   // new job: remove the old picture right away
       }
-      if (fetchThumb(i, pc, gf, st)) {
+      // a copy on the SD card from before? (printer name + job: the same file name on two
+      // printers can be different prints)
+      char ckey[200], cpath[64];
+      snprintf(ckey, sizeof(ckey), "%s|%s", pc.ip, key);
+      cachePathFor(ckey, cpath, sizeof(cpath));
+      bool got = fromCache(i, cpath);
+      if (got) Serial.printf("[%s] preview from the SD card\n", pc.name);
+      if (!got) {
+        strlcpy(cacheSave, cpath, sizeof(cacheSave));
+        got = brand == BRAND_CREALITY ? fetchCrealityThumb(i, pc, gf)
+            : brand == BRAND_PRUSA    ? fetchPrusaThumb(i, pc, gf)
+                                      : fetchThumb(i, pc, gf, st);
+        cacheSave[0] = 0;
+      }
+      if (got) {
         strlcpy(loadedKey[i], key, sizeof(loadedKey[i]));
         failedKey[i][0] = 0;
       } else {

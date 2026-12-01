@@ -1,30 +1,64 @@
-// Simplified printer drawings, one per model family, built from rectangles and lines in a
-// 100 x 100 grid and scaled to the requested size. Neutral greys with Bambu green for the
-// screen, so they sit well on the dark cards.
+// Simplified printer drawings, one per printer type, built from rectangles and lines in a
+// 100 x 100 grid and scaled to the requested size. Each keeps the silhouette that makes the
+// real printer recognizable: closed box with glass door (X1 / P1S), open frame (P1P), wide
+// box with one or two toolheads (H2), portal gantry (A1), single column (A1 mini).
 #include <Arduino.h>
 #include "printer_art.h"
 #include "model.h"
 #include <string.h>
 
-enum Family : uint8_t { FAM_BOX, FAM_OPEN, FAM_WIDE_DUAL, FAM_WIDE, FAM_A1, FAM_A1MINI, FAM_COUNT };
+uint8_t printer_pic_auto(const char* code, uint8_t brand) {
+  if (!code) code = "";
+  if (brand == BRAND_CREALITY) {   // board codes (F0xx) or names ("K1C", "CR-K1 Max")
+    if (strcasestr(code, "max")) return PIC_CR_K1MAX;
+    if (strcasestr(code, "K1")) return PIC_CR_K1;
+    if (strcasestr(code, "K2") || !strcmp(code, "F021") || !strcmp(code, "F012") || !strcmp(code, "F008")) return PIC_CR_K2;
+    if (strcasestr(code, "ender") || !strcmp(code, "F005") || !strcmp(code, "F002") || !strcmp(code, "F001")) return PIC_CR_ENDER3V3;
+    if (!strcmp(code, "F018") || !strcasecmp(code, "Hi")) return PIC_CR_HI;
+    if (!strcmp(code, "F022") || strcasestr(code, "sparkx")) return PIC_CR_SPARKX;
+    return PIC_CR_K1;
+  }
+  if (brand == BRAND_PRUSA) {
+    if (strcasestr(code, "mini")) return PIC_PR_MINI;
+    if (strcasestr(code, "xl")) return PIC_PR_XL;
+    if (strcasestr(code, "core")) return PIC_PR_COREONE;
+    return PIC_PR_MK4;   // MK4 / MK4S / MK3.9 / MK3.5 / MK3S
+  }
+  if (!strcmp(code, "C12")) return PIC_P1S;
+  if (!strcmp(code, "C11")) return PIC_P1P;
+  if (!strcmp(code, "N2S")) return PIC_A1;
+  if (!strcmp(code, "N1")) return PIC_A1MINI;
+  if (!strcmp(code, "O1D")) return PIC_H2D;
+  if (!strcmp(code, "O1S") || !strcmp(code, "N10")) return PIC_H2S;   // H2S, H3C
+  return PIC_X1;                                                       // X1C, X1, X1E, unknown
+}
 
-static Family familyOf(const char* code) {
-  if (!code) return FAM_BOX;
-  if (!strcmp(code, "C11")) return FAM_OPEN;                              // P1P
-  if (!strcmp(code, "O1D")) return FAM_WIDE_DUAL;                         // H2D
-  if (!strcmp(code, "O1S") || !strcmp(code, "N10")) return FAM_WIDE;      // H2S, H3C
-  if (!strcmp(code, "N2S")) return FAM_A1;                                // A1
-  if (!strcmp(code, "N1")) return FAM_A1MINI;                             // A1 mini
-  return FAM_BOX;                                                         // X1C, X1, X1E, P1S, unknown
+const char* printer_pic_name(uint8_t pic) {
+  static const char* const N[PIC_COUNT] = {
+    "Auto", "X1", "P1S", "P1P", "A1", "A1 mini", "H2D", "H2S / H3C",
+    "K1 / K1C", "K1 Max", "K2", "Ender-3 V3", "Hi", "SparkX i7",
+    "MK4 / MK3", "MINI", "XL", "Core One",
+    "Open Deck", "Smiley" };
+  return pic < PIC_COUNT ? N[pic] : "";
+}
+
+int printer_pic_brand(uint8_t pic) {
+  if (pic >= PIC_X1 && pic <= PIC_H2S) return BRAND_BAMBU;
+  if (pic >= PIC_CR_K1 && pic <= PIC_CR_SPARKX) return BRAND_CREALITY;
+  if (pic >= PIC_PR_MK4 && pic <= PIC_PR_COREONE) return BRAND_PRUSA;
+  return -1;
 }
 
 // colors
-static const uint32_t BODY   = 0x46494D;
-static const uint32_t EDGE   = 0xB4B9BE;
-static const uint32_t GLASS  = 0x1B252D;
-static const uint32_t GEDGE  = 0x6E757C;
-static const uint32_t PART   = 0xC9CDD1;
-static const uint32_t SCREEN = 0x00AE42;
+static const uint32_t EDGE   = 0xB4B9BE;   // outline
+static const uint32_t GLASS  = 0x182128;
+static const uint32_t GEDGE  = 0x5E666D;
+static const uint32_t PART   = 0xC9CDD1;   // toolhead, bed
+static const uint32_t SCREEN = 0x00AE42;   // Bambu Lab green
+static const uint32_t CR_SCR = 0x2EA3F2;   // Creality: blue screens
+static const uint32_t PRUSA  = 0xFA6831;   // Prusa orange
+static const uint32_t DARK   = 0x2C2E31;
+static const uint32_t FRAME  = 0x3A3D41;
 
 // ---------------------------------------------------------------------
 struct Painter {
@@ -76,56 +110,247 @@ struct Painter {
   }
 
   // toolhead with nozzle, centered at x
-  void head(float x, float y, float w = 12) {
-    rect(x - w / 2, y - 6, x + w / 2, y + 6, PART, 2);
+  void head(float x, float y, float w = 12, uint32_t col = PART) {
+    rect(x - w / 2, y - 6, x + w / 2, y + 6, col, 2);
     rect(x - 1.6f, y + 6, x + 1.6f, y + 9.5f, PART);
+  }
+
+  // outline only (transparent inside)
+  void frame(float x1, float y1, float x2, float y2, uint32_t col, float w, float radius = 0) {
+    rect(x1, y1, x2, y2, col, radius, w, col, LV_OPA_TRANSP);
+  }
+
+  // part of an ellipse as a line (degrees, 0 = right, 90 = down)
+  void arc(float cx, float cy, float rx, float ry, float a0, float a1, uint32_t col, float w) {
+    const int N = 16;
+    float px = cx + rx * cosf(a0 * 0.0174533f), py = cy + ry * sinf(a0 * 0.0174533f);
+    for (int i = 1; i <= N; i++) {
+      float a = (a0 + (a1 - a0) * i / N) * 0.0174533f;
+      float x = cx + rx * cosf(a), y = cy + ry * sinf(a);
+      line(px, py, x, y, col, w);
+      px = x; py = y;
+    }
   }
 };
 
-static void drawBox(Painter& p, bool glass) {
-  p.rect(14, 6, 86, 95, BODY, 6, 1.6f, EDGE);                     // housing
-  p.line(16, 14, 84, 14, EDGE, 1);                                // lid
-  if (glass) p.rect(20, 20, 80, 75, GLASS, 3, 1, GEDGE);          // door
-  else {                                                          // open frame (P1P)
-    p.rect(20, 20, 80, 75, 0x2A2D30, 2);
-    p.line(20, 20, 20, 75, EDGE, 1.2f);
-    p.line(80, 20, 80, 75, EDGE, 1.2f);
+// Closed printer: housing, top frame with the screen on the left, big glass door with a
+// handle, toolhead(s) and bed visible through the glass.
+static void drawEnclosed(Painter& p, float x1, float y1, float x2, float y2, uint32_t body, float screenW,
+                         bool buttons, int heads) {
+  p.rect(x1, y1, x2, y2, body, 5, 1.6f, EDGE);                            // housing
+  p.rect(x1 + 5, y1 + 3.5f, x1 + 5 + screenW, y1 + 9, SCREEN, 1);         // screen in the top frame
+  if (buttons) {                                                          // P1S: two buttons next to it
+    p.rect(x1 + 7 + screenW, y1 + 5, x1 + 9.5f + screenW, y1 + 7.5f, EDGE, 1.2f);
+    p.rect(x1 + 11 + screenW, y1 + 5, x1 + 13.5f + screenW, y1 + 7.5f, EDGE, 1.2f);
   }
-  p.line(24, 31, 76, 31, PART, 1.4f);                             // gantry
-  p.head(50, 31);
-  p.rect(28, 64, 72, 67, PART, 1);                                // bed
-  p.line(50, 67, 50, 74, GEDGE, 1.2f);                            // z rod
-  p.rect(20, 81, 32, 89, SCREEN, 1.5f);                           // screen
-  p.line(40, 85, 80, 85, GEDGE, 1);                               // vent
-  p.rect(18, 95, 26, 98, EDGE, 1);                                // feet
-  p.rect(74, 95, 82, 98, EDGE, 1);
+  p.rect(x1 + 5, y1 + 13, x2 - 5, y2 - 8, GLASS, 3, 1.2f, GEDGE);         // glass door
+  float mid = (y1 + 13 + y2 - 8) / 2;
+  p.rect(x2 - 10, mid - 9, x2 - 8, mid + 9, EDGE, 1);                     // door handle
+  float cx = (x1 + x2) / 2, hy = y1 + 26;
+  p.line(x1 + 10, hy, x2 - 12, hy, GEDGE, 1.2f);                          // gantry
+  if (heads == 2) { p.head(cx - 6, hy, 10); p.head(cx + 6, hy, 10); }
+  else p.head(cx, hy, 11);
+  p.rect(x1 + 15, y2 - 24, x2 - 17, y2 - 21, PART, 1);                    // bed
+  p.rect(x1 + 4, y2, x1 + 12, y2 + 3, EDGE, 1);                           // feet
+  p.rect(x2 - 12, y2, x2 - 4, y2 + 3, EDGE, 1);
 }
 
-static void drawWide(Painter& p, bool dual) {
-  p.rect(5, 16, 95, 93, BODY, 6, 1.6f, EDGE);
-  p.line(7, 23, 93, 23, EDGE, 1);
-  p.rect(11, 28, 89, 75, GLASS, 3, 1, GEDGE);
-  p.line(15, 38, 85, 38, PART, 1.4f);
-  if (dual) { p.head(43, 38, 10); p.head(57, 38, 10); }
-  else p.head(50, 38);
-  p.rect(22, 65, 78, 68, PART, 1);
-  p.line(50, 68, 50, 74, GEDGE, 1.2f);
-  p.rect(11, 80, 25, 88, SCREEN, 1.5f);
-  p.line(34, 84, 89, 84, GEDGE, 1);
-  p.rect(9, 93, 18, 96, EDGE, 1);
-  p.rect(82, 93, 91, 96, EDGE, 1);
+// P1P: open frame, no panels
+static void drawOpen(Painter& p) {
+  const uint32_t B = 0x34373B;
+  p.rect(14, 8, 21, 92, B, 2, 1.6f, EDGE);                                // left post
+  p.rect(79, 8, 86, 92, B, 2, 1.6f, EDGE);                                // right post
+  p.rect(14, 8, 86, 19, B, 3, 1.6f, EDGE);                                // top frame
+  p.rect(14, 84, 86, 92, B, 2, 1.6f, EDGE);                               // base frame
+  p.rect(19, 11.5f, 31, 16, SCREEN, 1);                                   // screen
+  p.line(21, 34, 79, 34, PART, 1.6f);                                     // gantry
+  p.head(50, 34, 11);
+  p.rect(28, 64, 72, 67, PART, 1);                                        // bed
+  p.line(50, 67, 50, 84, GEDGE, 1.2f);                                    // z rod
 }
 
+// A1: bed slinger with a portal gantry, screen on the right of the base
 static void drawA1(Painter& p) {
-  p.rect(10, 82, 90, 93, BODY, 3, 1.6f, EDGE);                    // base
-  p.rect(13, 12, 22, 83, BODY, 2, 1.6f, EDGE);                    // column
-  p.rect(13, 26, 80, 33, BODY, 2, 1.6f, EDGE);                    // arm
-  p.head(66, 39, 11);                                             // toolhead below the arm
-  p.rect(26, 72, 86, 76, PART, 1);                                // bed
-  p.line(30, 79, 82, 79, GEDGE, 1.2f);                            // y rail
-  p.rect(76, 85, 86, 90, SCREEN, 1);                              // screen
-  p.line(17, 7, 17, 12, EDGE, 1.2f);                              // spool holder
-  p.rect(10, 4, 24, 8, EDGE, 2);
+  const uint32_t B = 0x3A3D41;
+  p.rect(8, 84, 92, 94, B, 3, 1.6f, EDGE);                                // base
+  p.rect(12, 14, 19, 85, B, 2, 1.6f, EDGE);                               // left upright
+  p.rect(81, 14, 88, 85, B, 2, 1.6f, EDGE);                               // right upright
+  p.rect(12, 12, 88, 19, B, 2, 1.6f, EDGE);                               // top bar
+  p.line(19, 42, 81, 42, PART, 1.6f);                                     // x gantry
+  p.head(54, 42, 11);
+  p.rect(20, 76, 80, 80, PART, 1);                                        // bed
+  p.rect(76, 87, 87, 91, SCREEN, 1);                                      // screen
+  p.line(70, 12, 70, 6, EDGE, 1.4f);                                      // spool holder
+  p.rect(63, 3, 77, 7, EDGE, 2);
+}
+
+// A1 mini: one column on the left, arm across, small base
+static void drawA1Mini(Painter& p) {
+  const uint32_t B = 0x3A3D41;
+  p.rect(10, 84, 80, 94, B, 3, 1.6f, EDGE);                               // base
+  p.rect(12, 12, 21, 85, B, 2, 1.6f, EDGE);                               // column
+  p.rect(12, 26, 66, 33, B, 2, 1.6f, EDGE);                               // arm
+  p.head(54, 39, 11);                                                     // toolhead below the arm
+  p.rect(26, 76, 74, 80, PART, 1);                                        // bed
+  p.rect(66, 87, 76, 91, SCREEN, 1);                                      // screen
+  p.line(16.5f, 12, 16.5f, 6, EDGE, 1.4f);                                // spool holder
+  p.rect(10, 3, 23, 7, EDGE, 2);
+}
+
+// ---------------------------------------------------------------------
+//  Creality
+// ---------------------------------------------------------------------
+// K1 / K1C / K1 SE / K1 Max: dark cube, glass door and glass top, screen bottom left
+static void drawCrK1(Painter& p, bool max) {
+  float x1 = max ? 6 : 14, x2 = max ? 94 : 86, y1 = max ? 5 : 10;
+  p.rect(x1, y1, x2, 92, DARK, 5, 1.6f, EDGE);                            // housing
+  p.rect(x1 + 4, y1 + 3, x2 - 4, y1 + 8, GLASS, 1.5f, 1, GEDGE);          // glass lid
+  p.rect(x1 + 5, y1 + 12, x2 - 5, 79, GLASS, 3, 1.2f, GEDGE);             // glass door
+  float cx = (x1 + x2) / 2;
+  p.line(x1 + 10, y1 + 22, x2 - 10, y1 + 22, GEDGE, 1.2f);                // gantry
+  p.head(cx, y1 + 22, 11);
+  p.rect(x1 + 16, 64, x2 - 16, 67, PART, 1);                              // bed
+  p.rect(x1 + 5, 82.5f, x1 + 19, 89, CR_SCR, 1.2f);                       // screen
+  p.line(x1 + 26, 86, x2 - 6, 86, GEDGE, 1);
+  p.rect(x1 + 4, 92, x1 + 12, 95, EDGE, 1);                               // feet
+  p.rect(x2 - 12, 92, x2 - 4, 95, EDGE, 1);
+}
+
+// K2 / K2 Pro / K2 Plus: big closed printer with the CFS filament box on top
+static void drawCrK2(Painter& p) {
+  p.rect(8, 4, 92, 22, FRAME, 4, 1.6f, EDGE);                             // CFS box
+  for (int k = 0; k < 4; k++) {                                           // four spools
+    float cx = 22 + k * 18.7f;
+    p.rect(cx - 6, 8, cx + 6, 18, 0x23262A, 6, 1.2f, GEDGE);
+    p.rect(cx - 2, 11.5f, cx + 2, 14.5f, EDGE, 2);
+  }
+  p.rect(8, 25, 92, 93, DARK, 5, 1.6f, EDGE);                             // housing
+  p.rect(14, 30, 86, 80, GLASS, 3, 1.2f, GEDGE);                          // glass door
+  p.line(19, 40, 81, 40, GEDGE, 1.2f);
+  p.head(50, 40, 11);
+  p.rect(24, 67, 76, 70, PART, 1);
+  p.rect(14, 84, 28, 90, CR_SCR, 1.2f);                                   // screen
+  p.rect(12, 93, 20, 96, EDGE, 1);
+  p.rect(80, 93, 88, 96, EDGE, 1);
+}
+
+// Ender-3 V3 KE / Plus: classic open bed slinger, two uprights, screen on the right
+static void drawCrEnder(Painter& p) {
+  p.rect(6, 84, 94, 94, FRAME, 3, 1.6f, EDGE);                            // base
+  p.rect(14, 12, 20, 85, FRAME, 1.5f, 1.4f, EDGE);                        // uprights
+  p.rect(80, 12, 86, 85, FRAME, 1.5f, 1.4f, EDGE);
+  p.rect(14, 10, 86, 16, FRAME, 1.5f, 1.4f, EDGE);                        // top bar
+  p.line(20, 44, 80, 44, PART, 1.8f);                                     // x gantry
+  p.head(46, 44, 12);
+  p.rect(18, 75, 82, 79, PART, 1);                                        // bed
+  p.rect(84, 72, 97, 82, CR_SCR, 1.5f, 1.2f, EDGE);                       // screen on an arm, right
+  p.line(50, 10, 50, 5, EDGE, 1.4f);                                      // spool holder
+  p.rect(42, 2, 58, 5, EDGE, 2);
+}
+
+// Hi: bed slinger with a rounded one-piece gantry and the screen on the left
+static void drawCrHi(Painter& p) {
+  p.rect(6, 84, 94, 94, FRAME, 3, 1.6f, EDGE);                            // base
+  p.frame(13, 10, 87, 90, FRAME, 6, 12);                                  // rounded gantry (thick outline)
+  p.frame(13, 10, 87, 90, EDGE, 1.2f, 12);
+  p.line(19, 42, 81, 42, PART, 1.8f);
+  p.head(52, 42, 12);
+  p.rect(20, 75, 80, 79, PART, 1);
+  p.rect(8, 86, 24, 92, CR_SCR, 1.2f);                                    // screen left
+  p.rect(88, 30, 98, 58, 0x23262A, 4, 1.2f, GEDGE);                       // spool on the side
+}
+
+// SparkX i7: compact bed slinger, single column with the screen on top (simplified)
+static void drawCrSparkx(Painter& p) {
+  p.rect(8, 84, 92, 94, FRAME, 3, 1.6f, EDGE);                            // base
+  p.rect(10, 10, 22, 85, FRAME, 3, 1.6f, EDGE);                           // column
+  p.rect(10, 24, 76, 32, FRAME, 3, 1.6f, EDGE);                           // arm
+  p.head(60, 38, 12);
+  p.rect(26, 75, 84, 79, PART, 1);                                        // bed
+  p.rect(9, 4, 23, 12, CR_SCR, 1.5f, 1.2f, EDGE);                         // screen on top of the column
+  p.rect(78, 86, 90, 92, CR_SCR, 1);                                      // light bar
+}
+
+// ---------------------------------------------------------------------
+//  Prusa (black frame, orange parts)
+// ---------------------------------------------------------------------
+static void prusaLcd(Painter& p, float x1, float y1, float x2, float y2) {
+  p.rect(x1, y1, x2, y2, 0x1E2124, 1.5f, 1, GEDGE);                       // LCD
+  p.rect(x1 + 2, y1 + 1.6f, x2 - 9, y2 - 1.6f, 0xE8EEF2, 1);              // white display
+  p.rect(x2 - 7, y1 + 0.8f, x2 - 1, y2 - 0.8f, PRUSA, 3);                 // orange knob
+}
+
+// MK4 / MK4S / MK3.9 / MK3S: the classic i3 frame with the window in the middle
+static void drawPrMk4(Painter& p) {
+  p.rect(6, 78, 94, 88, FRAME, 2, 1.4f, EDGE);                            // y frame / base
+  p.frame(18, 6, 82, 74, 0x2A2C2E, 8, 2);                                 // black frame plate
+  p.frame(18, 6, 82, 74, EDGE, 1.2f, 2);
+  p.frame(26, 14, 74, 66, EDGE, 1.0f, 1);
+  p.line(10, 34, 90, 34, PART, 1.8f);                                     // x axis
+  p.head(50, 34, 14, PRUSA);                                              // orange extruder
+  p.rect(12, 69, 88, 73, PART, 1);                                        // bed
+  p.rect(10, 74, 16, 78, PRUSA, 1);                                       // orange corners
+  p.rect(84, 74, 90, 78, PRUSA, 1);
+  prusaLcd(p, 34, 89, 66, 96);
+}
+
+// MINI / MINI+: one column, arm across
+static void drawPrMini(Painter& p) {
+  p.rect(8, 84, 84, 94, FRAME, 3, 1.6f, EDGE);                            // base
+  p.rect(10, 8, 20, 85, 0x2A2C2E, 2, 1.6f, EDGE);                         // column
+  p.rect(10, 24, 68, 31, 0x2A2C2E, 2, 1.6f, EDGE);                        // arm
+  p.head(54, 37, 13, PRUSA);
+  p.rect(24, 75, 80, 79, PART, 1);                                        // bed
+  p.rect(9, 6, 21, 11, PRUSA, 1.5f);                                      // orange top part
+  prusaLcd(p, 30, 86.5f, 58, 92.5f);
+}
+
+// XL: big cube frame, tool changer with docked heads at the back
+static void drawPrXl(Painter& p) {
+  p.frame(6, 6, 94, 92, 0x2A2C2E, 5, 3);                                  // frame
+  p.frame(6, 6, 94, 92, EDGE, 1.2f, 3);
+  for (int k = 0; k < 5; k++) p.rect(16 + k * 15, 13, 24 + k * 15, 21, PRUSA, 1.5f);   // 5 docked tools
+  p.line(10, 36, 90, 36, PART, 1.8f);
+  p.head(50, 36, 14, PRUSA);
+  p.rect(14, 68, 86, 72, PART, 1);                                        // big bed
+  prusaLcd(p, 62, 80, 88, 87);
+}
+
+// Core One: closed cube, big glass door, orange handle
+static void drawPrCoreOne(Painter& p) {
+  p.rect(10, 6, 90, 92, 0x2A2C2E, 5, 1.6f, EDGE);                         // housing
+  p.rect(15, 12, 85, 78, GLASS, 3, 1.2f, GEDGE);                          // glass door
+  p.rect(79, 34, 82, 56, PRUSA, 1.5f);                                    // handle
+  p.line(20, 26, 76, 26, GEDGE, 1.2f);
+  p.head(48, 26, 13, PRUSA);
+  p.rect(24, 62, 72, 65, PART, 1);
+  prusaLcd(p, 16, 82, 44, 89);
+  p.rect(14, 92, 22, 95, EDGE, 1);
+  p.rect(78, 92, 86, 95, EDGE, 1);
+}
+
+// ---------------------------------------------------------------------
+//  Fun
+// ---------------------------------------------------------------------
+// the Open Deck logo (as on the web installer): screen with two cards on a stand
+static void drawLogo(Painter& p) {
+  const uint32_t CY = 0x22D3EE;
+  p.rect(8, 8, 92, 92, 0x15202A, 20, 1.4f, 0x2E4352);                     // tile
+  p.frame(22, 24, 78, 62, CY, 3.2f, 5);                                   // display
+  p.frame(29, 31, 45, 55, CY, 2.4f, 2.5f);                                // two printer cards
+  p.frame(55, 31, 71, 55, CY, 2.4f, 2.5f);
+  p.line(50, 62, 50, 74, CY, 3.2f);                                       // stand
+  p.line(38, 76, 62, 76, CY, 3.2f);
+}
+
+// a happy face
+static void drawSmile(Painter& p) {
+  p.rect(10, 10, 90, 90, 0xFFC93C, 40, 1.6f, 0xE0A81E);                   // face
+  p.rect(32, 32, 41, 50, 0x3B2A14, 5);                                    // eyes
+  p.rect(59, 32, 68, 50, 0x3B2A14, 5);
+  p.arc(50, 52, 22, 20, 20, 160, 0x3B2A14, 4.5f);                         // smile
+  p.rect(22, 56, 30, 62, 0xFF8A65, 3, 0, 0, LV_OPA_60);                   // cheeks
+  p.rect(70, 56, 78, 62, 0xFF8A65, 3, 0, 0, LV_OPA_60);
 }
 
 // ---------------------------------------------------------------------
@@ -134,10 +359,10 @@ struct Cached {
   lv_draw_buf_t* buf;
   lv_image_dsc_t dsc;
 };
-static Cached cache[FAM_COUNT][3];
+static Cached cache[PIC_COUNT][3];
 
-const lv_image_dsc_t* printer_art(const char* modelCode, int size) {
-  Family f = familyOf(modelCode);
+const lv_image_dsc_t* printer_pic(uint8_t pic, const char* modelCode, int size, uint8_t brand) {
+  uint8_t f = (pic > PIC_AUTO && pic < PIC_COUNT) ? pic : printer_pic_auto(modelCode, brand);
   for (auto& c : cache[f])
     if (c.buf && c.size == size) return &c.dsc;
   Cached* slot = nullptr;
@@ -157,12 +382,25 @@ const lv_image_dsc_t* printer_art(const char* modelCode, int size) {
   lv_canvas_init_layer(canvas, &layer);
   Painter p{ &layer, size / 100.0f, TW(size) / 100.0f };
   switch (f) {
-    case FAM_OPEN:      drawBox(p, false); break;
-    case FAM_WIDE_DUAL: drawWide(p, true); break;
-    case FAM_WIDE:      drawWide(p, false); break;
-    case FAM_A1:        drawA1(p); break;
-    case FAM_A1MINI:    p.k = 0.8f; drawA1(p); break;
-    default:            drawBox(p, true); break;
+    case PIC_P1S:    drawEnclosed(p, 12, 8, 88, 91, 0x4E5257, 9, true, 1); break;
+    case PIC_P1P:    drawOpen(p); break;
+    case PIC_A1:     drawA1(p); break;
+    case PIC_A1MINI: drawA1Mini(p); break;
+    case PIC_H2D:    drawEnclosed(p, 4, 16, 96, 91, 0x2E3134, 15, false, 2); break;
+    case PIC_H2S:    drawEnclosed(p, 4, 16, 96, 91, 0x2E3134, 15, false, 1); break;
+    case PIC_CR_K1:       drawCrK1(p, false); break;
+    case PIC_CR_K1MAX:    drawCrK1(p, true); break;
+    case PIC_CR_K2:       drawCrK2(p); break;
+    case PIC_CR_ENDER3V3: drawCrEnder(p); break;
+    case PIC_CR_HI:       drawCrHi(p); break;
+    case PIC_CR_SPARKX:   drawCrSparkx(p); break;
+    case PIC_PR_MK4:      drawPrMk4(p); break;
+    case PIC_PR_MINI:     drawPrMini(p); break;
+    case PIC_PR_XL:       drawPrXl(p); break;
+    case PIC_PR_COREONE:  drawPrCoreOne(p); break;
+    case PIC_LOGO:        drawLogo(p); break;
+    case PIC_SMILE:       drawSmile(p); break;
+    default:         drawEnclosed(p, 12, 8, 88, 91, 0x2A2C2F, 14, false, 1); break;   // X1
   }
   lv_canvas_finish_layer(canvas, &layer);
   lv_obj_delete(canvas);
