@@ -71,15 +71,16 @@ enum Brand : uint8_t {
   BRAND_BAMBU,      // MQTT over TLS (8883), FTPS preview, SSDP search
   BRAND_CREALITY,   // Creality OS (K1, K2, Hi, Ender-3 V3 KE, SparkX): WebSocket 9999, Moonraker preview
   BRAND_PRUSA,      // PrusaLink (MK4/MK4S, MK3.9/3.5, XL, MINI+, Core One): HTTP + Digest login (beta)
+  BRAND_SNAPMAKER,  // Snapmaker U1 (and other Klipper printers): Moonraker HTTP API, port 7125 or 80 (beta)
   BRAND_COUNT
 };
-const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa"
+const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Snapmaker"
 
 struct PrinterSlot {
   bool          used = false;
   uint8_t       gen = 0;          // increases when the settings change -> reconnect
   uint8_t       brand = BRAND_BAMBU;
-  char          secret[48] = "";  // Prusa: PrusaLink password / API key (NVS key "w<slot>")
+  char          secret[48] = "";  // Prusa: PrusaLink password / API key; Snapmaker: optional Moonraker API key (NVS "w<slot>")
   PrinterConfig cfg{};            // Creality: name + ip; Prusa: name, ip, serial = PrusaLink user name
 };
 
@@ -173,6 +174,12 @@ int      sd_clear_cache();               // returns the number of deleted files
 // ---- prusa.cpp (own task: HTTP requests block) ----
 void prusa_start();
 void prusa_command(uint8_t slot, const char* cmd);     // "pause", "resume", "stop"
+
+// ---- moonraker.cpp: Snapmaker U1 / Klipper (own task) ----
+void     moonraker_start();
+void     moonraker_command(uint8_t slot, const char* cmd);   // "pause", "resume", "stop", "speed 100"
+uint16_t moonraker_port(uint8_t slot);                       // port that answered (0: none yet)
+void     moonraker_url_encode(const char* in, char* out, size_t n);
 
 // ---- discover.cpp: network search for Creality / Prusa (while the add-printer sheet is open) ----
 void discover_start();

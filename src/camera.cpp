@@ -5,6 +5,7 @@
 #include "model.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
 #include <esp_heap_caps.h>
 #include <freertos/idf_additions.h>
 #include <lvgl.h>
@@ -162,6 +163,55 @@ static bool fetchHttpSnapshot(const PrinterConfig& pc, uint8_t brand, const char
   return ok;
 }
 
+// Snapmaker U1 / Klipper: Moonraker tells the snapshot URL of the first webcam
+// (usually "/webcam/?action=snapshot" on the web server, port 80)
+static bool fetchMoonrakerSnapshot(const PrinterConfig& pc, uint8_t slot, const char* secret) {
+  uint16_t mport = moonraker_port(slot);
+  if (!mport) { strlcpy(camMsg, "Printer not connected yet", sizeof(camMsg)); return false; }
+  const size_t MAXN = 1024 * 1024;
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(MAXN, MALLOC_CAP_SPIRAM);
+  if (!buf) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
+  size_t n = 0;
+  char url[160] = "";
+  int st = http_request(pc.ip, mport, "GET", "/server/webcams/list", "", secret, buf, MAXN - 1, &n, nullptr, 0, 4000);
+  if (st == 200) {
+    buf[n] = 0;
+    JsonDocument doc;
+    if (!deserializeJson(doc, (const char*)buf, n))
+      for (JsonObjectConst w : doc["result"]["webcams"].as<JsonArrayConst>()) {
+        if (!(w["enabled"] | true)) continue;
+        strlcpy(url, w["snapshot_url"] | "", sizeof(url));
+        if (url[0]) break;
+      }
+  }
+  if (!url[0]) strlcpy(url, "/webcam/?action=snapshot", sizeof(url));
+  // "http://host:port/path" or "/path" (same host, web server on port 80)
+  char host[64];
+  strlcpy(host, pc.ip, sizeof(host));
+  uint16_t port = 80;
+  const char* path = url;
+  if (!strncmp(url, "http://", 7)) {
+    const char* h = url + 7;
+    const char* sl = strchr(h, '/');
+    size_t hl = sl ? (size_t)(sl - h) : strlen(h);
+    char hp[64];
+    strlcpy(hp, h, min(sizeof(hp), hl + 1));
+    char* col = strchr(hp, ':');
+    if (col) { *col = 0; port = (uint16_t)atoi(col + 1); }
+    if (hp[0] && strcmp(hp, "localhost") && strcmp(hp, "127.0.0.1")) strlcpy(host, hp, sizeof(host));
+    path = sl ? sl : "/";
+  }
+  n = 0;
+  st = http_request(host, port, "GET", path, "", "", buf, MAXN, &n, nullptr, 0, 6000);
+  bool ok = false;
+  if (st == 200 && n > 100 && buf[0] == 0xFF && buf[1] == 0xD8) ok = decodeJpeg(buf, n, reqMaxW, reqMaxH);
+  else if (st == 200) strlcpy(camMsg, "This camera only streams video - no snapshot", sizeof(camMsg));
+  else strlcpy(camMsg, "No camera found on this printer", sizeof(camMsg));
+  Serial.printf("[%s] camera: %s:%u%s -> %d\n", pc.name, host, port, path, st);
+  free(buf);
+  return ok;
+}
+
 static void camTask(void*) {
   PrinterConfig pc;
   uint8_t brand;
@@ -174,7 +224,9 @@ static void camTask(void*) {
   camMsg[0] = 0;
   uint32_t t0 = millis();
   bool ok = !g_demo && WiFi.status() == WL_CONNECTED &&
-            (brand == BRAND_BAMBU ? fetchFrame(pc) : fetchHttpSnapshot(pc, brand, secret));
+            (brand == BRAND_BAMBU       ? fetchFrame(pc)
+             : brand == BRAND_SNAPMAKER ? fetchMoonrakerSnapshot(pc, reqSlot, secret)
+                                        : fetchHttpSnapshot(pc, brand, secret));
   if (g_demo) strlcpy(camMsg, "Not available in test mode", sizeof(camMsg));
   Serial.printf("[%s] camera snapshot %s in %lu ms %s\n", pc.name, ok ? "ok" : "failed", (unsigned long)(millis() - t0), camMsg);
   camState = ok ? 2 : 3;

@@ -173,6 +173,7 @@ const char* brandName(uint8_t b) {
   switch (b) {
     case BRAND_CREALITY: return "Creality";
     case BRAND_PRUSA:    return "Prusa";
+    case BRAND_SNAPMAKER: return "Snapmaker";
     default:             return "Bambu Lab";
   }
 }

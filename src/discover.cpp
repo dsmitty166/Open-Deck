@@ -19,20 +19,23 @@
 
 static void checkCreality(const char* ip);
 static void checkPrusa(const char* ip);
+static void checkMoonraker(const char* ip);
 
-// One round over the /24 network: ports 9999 (Creality) and 80 (Prusa) of a few hosts at a
-// time (lwIP has only 16 sockets, the printer connections use some of them).
+// One round over the /24 network: ports 9999 (Creality), 80 (Prusa) and 7125 (Snapmaker U1 /
+// Klipper) of a few hosts at a time (lwIP has only 16 sockets, the printer connections use
+// some of them).
 static void scanRound() {
   IPAddress me = WiFi.localIP();
-  const int HOSTS = 5;                       // 5 hosts x 2 ports = 10 sockets
-  static const uint16_t PORTS[2] = { 9999, 80 };
+  const int HOSTS = 3;                       // 3 hosts x 3 ports = 9 sockets
+  const int NP = 3;
+  static const uint16_t PORTS[NP] = { 9999, 80, 7125 };
   int h = 1;
   while (h < 255 && g_discoverFast && WiFi.status() == WL_CONNECTED) {
-    int fds[HOSTS * 2];
-    uint8_t host[HOSTS * 2];
-    uint16_t port[HOSTS * 2];
+    int fds[HOSTS * NP];
+    uint8_t host[HOSTS * NP];
+    uint16_t port[HOSTS * NP];
     int n = 0;
-    for (; h < 255 && n < HOSTS * 2; h++) {
+    for (; h < 255 && n < HOSTS * NP; h++) {
       if (h == me[3]) continue;
       bool ok = true;
       for (uint16_t pt : PORTS) {
@@ -53,7 +56,7 @@ static void scanRound() {
     }
     if (!n) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
     uint32_t t0 = millis();
-    bool done[HOSTS * 2] = {}, open[HOSTS * 2] = {};
+    bool done[HOSTS * NP] = {}, open[HOSTS * NP] = {};
     while (millis() - t0 < 900) {
       fd_set wf;
       FD_ZERO(&wf);
@@ -78,7 +81,14 @@ static void scanRound() {
       char ip[16];
       snprintf(ip, sizeof(ip), "%u.%u.%u.%u", me[0], me[1], me[2], host[k]);
       if (port[k] == 9999) checkCreality(ip);
-      else checkPrusa(ip);
+      else if (port[k] == 80) checkPrusa(ip);
+      else {
+        // Creality OS runs Moonraker too: a host with port 9999 open is a Creality printer
+        bool creality = false;
+        for (int j = 0; j < n; j++)
+          if (host[j] == host[k] && port[j] == 9999 && open[j]) creality = true;
+        if (!creality) checkMoonraker(ip);
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(2));
   }
@@ -190,6 +200,37 @@ static void checkPrusa(const char* ip) {
   Serial.printf("[search] Prusa (PrusaLink) at %s\n", ip);
 }
 
+// Snapmaker U1 / Klipper: Moonraker on 7125 answers /printer/info with the host name
+// (or 401 when it wants a login - still a Moonraker)
+static void checkMoonraker(const char* ip) {
+  uint8_t buf[1024];
+  size_t n = 0;
+  int st = http_request(ip, 7125, "GET", "/printer/info", "", "", buf, sizeof(buf) - 1, &n, nullptr, 0, 2000);
+  buf[n] = 0;
+  Discovered d = {};
+  if (st == 200) {
+    JsonDocument doc;
+    if (deserializeJson(doc, (const char*)buf, n) || doc["result"].isNull()) return;
+    const char* h = doc["result"]["hostname"] | "";
+    strlcpy(d.name, h[0] ? h : "Snapmaker", sizeof(d.name));
+    strlcpy(d.model, strcasestr(h, "snapmaker") || strcasestr(h, "u1") ? "U1" : "Klipper", sizeof(d.model));
+  } else if (st == 401 || st == 403) {
+    strlcpy(d.name, "Snapmaker", sizeof(d.name));
+    strlcpy(d.model, "U1", sizeof(d.model));
+  } else {
+    return;
+  }
+  LOCK();
+  for (uint8_t i = 0; i < g_discCount; i++)
+    if (!strcmp(g_disc[i].ip, ip) && g_disc[i].brand == BRAND_CREALITY) { UNLOCK(); return; }
+  UNLOCK();
+  d.brand = BRAND_SNAPMAKER;
+  strlcpy(d.ip, ip, sizeof(d.ip));
+  d.seen = millis();
+  addFound(d);
+  Serial.printf("[search] Moonraker (%s, %s) at %s\n", d.name, d.model, ip);
+}
+
 static void discoverTask(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -204,6 +245,7 @@ static void discoverTask(void*) {
 void discover_check(const char* ip) {
   checkCreality(ip);
   checkPrusa(ip);
+  checkMoonraker(ip);
   Serial.printf("[search] check of %s done\n", ip);
 }
 

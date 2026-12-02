@@ -550,19 +550,22 @@ static void urlEncodePath(const char* in, char* out, size_t n) {
   out[o] = 0;
 }
 
-static bool fetchCrealityThumb(uint8_t slot, const PrinterConfig& pc, const char* file) {
+static bool fetchCrealityThumb(uint8_t slot, const PrinterConfig& pc, const char* file, uint16_t port = 7125,
+                               const char* apiKey = "") {
   // "/usr/data/printer_data/gcodes/Benchy.gcode" -> "Benchy.gcode" (relative to the gcodes folder)
   const char* rel = strstr(file, "gcodes/");
   rel = rel ? rel + 7 : (file[0] == '/' ? file + 1 : file);
   char enc[320];
   urlEncodePath(rel, enc, sizeof(enc));
   WiFiClient cl;
-  if (!cl.connect(pc.ip, 7125, 1500)) {
-    Serial.printf("[%s] preview: Moonraker (port 7125) not reachable\n", pc.name);
+  if (!cl.connect(pc.ip, port, 1500)) {
+    Serial.printf("[%s] preview: Moonraker (port %u) not reachable\n", pc.name, port);
     return false;
   }
-  cl.printf("GET /server/files/gcodes/%s HTTP/1.1\r\nHost: %s:7125\r\nRange: bytes=0-131071\r\nConnection: close\r\n\r\n",
-            enc, pc.ip);
+  char key[80] = "";
+  if (apiKey && apiKey[0]) snprintf(key, sizeof(key), "X-Api-Key: %s\r\n", apiKey);
+  cl.printf("GET /server/files/gcodes/%s HTTP/1.1\r\nHost: %s:%u\r\n%sRange: bytes=0-131071\r\nConnection: close\r\n\r\n",
+            enc, pc.ip, port, key);
   const size_t MAXN = 131072 + 2048;
   char* buf = (char*)heap_caps_malloc(MAXN + 1, MALLOC_CAP_SPIRAM);
   if (!buf) { cl.stop(); return false; }
@@ -638,6 +641,32 @@ static bool fetchPrusaThumb(uint8_t slot, const PrinterConfig& pc, const char* p
   return ok;
 }
 
+// Snapmaker U1 / Klipper: Moonraker lists the slicer's thumbnails in the file metadata
+// ("png:.thumbs/x-300x300.png", below /server/files/gcodes/); without them the preview is read from
+// the G-code header like on Creality ("gcode:<file>").
+static bool fetchMoonrakerThumb(uint8_t slot, const PrinterConfig& pc, const char* ref) {
+  uint16_t port = moonraker_port(slot);
+  if (!port) return false;
+  char secret[48];
+  LOCK();
+  strlcpy(secret, g_slots[slot].secret, sizeof(secret));
+  UNLOCK();
+  if (!strncmp(ref, "gcode:", 6)) return fetchCrealityThumb(slot, pc, ref + 6, port, secret);
+  if (strncmp(ref, "png:", 4)) return false;
+  const size_t MAXN = 512 * 1024;
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(MAXN, MALLOC_CAP_SPIRAM);
+  if (!buf) return false;
+  size_t n = 0;
+  char path[200];
+  snprintf(path, sizeof(path), "/server/files/gcodes/%s", ref + 4);
+  int st = http_request(pc.ip, port, "GET", path, "", secret, buf, MAXN, &n, nullptr, 0, 8000);
+  bool ok = st == 200 && n > 8 && buf[0] == 0x89 && buf[1] == 'P' && decodeDeliver(slot, buf, n);
+  if (!ok) Serial.printf("[%s] preview: Moonraker %s -> %d (%u bytes)\n", pc.name, path, st, (unsigned)n);
+  else Serial.printf("[%s] preview from Moonraker\n", pc.name);
+  free(buf);
+  return ok;
+}
+
 static void thumbTask(void*) {
   vTaskDelay(pdMS_TO_TICKS(8000));
   for (;;) {
@@ -683,6 +712,7 @@ static void thumbTask(void*) {
         strlcpy(cacheSave, cpath, sizeof(cacheSave));
         got = brand == BRAND_CREALITY ? fetchCrealityThumb(i, pc, gf)
             : brand == BRAND_PRUSA    ? fetchPrusaThumb(i, pc, gf)
+            : brand == BRAND_SNAPMAKER ? fetchMoonrakerThumb(i, pc, gf)
                                       : fetchThumb(i, pc, gf, st);
         cacheSave[0] = 0;
       }

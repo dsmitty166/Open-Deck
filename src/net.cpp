@@ -618,7 +618,7 @@ static void netTask(void*) {
         cr_tick(i, pc);
         continue;
       }
-      if (brand == BRAND_PRUSA) continue;   // prusa.cpp has its own task
+      if (brand == BRAND_PRUSA || brand == BRAND_SNAPMAKER) continue;   // prusa.cpp / moonraker.cpp have their own task
       if (c.mqtt && c.tls) {
         pump(i);
       } else if (millis() - c.lastAttempt >= c.retryMs) {

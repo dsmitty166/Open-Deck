@@ -244,7 +244,7 @@ static void refreshAddList() {
     lv_obj_set_pos(nm, 60, 10);
     char sub[96];
     snprintf(sub, sizeof(sub), "%s %s   \xC2\xB7   %s%s", brandName(d->brand), strcmp(mn, d->name) ? mn : "", d->ip,
-             d->brand == BRAND_PRUSA ? "   \xC2\xB7   beta" : "");
+             d->brand == BRAND_PRUSA || d->brand == BRAND_SNAPMAKER ? "   \xC2\xB7   beta" : "");
     lv_obj_t* sl = ui_label(r, F12, C_DIM, sub);
     lv_obj_set_pos(sl, 60, 34);
     lv_obj_t* add = ui_button(r, ICO_ADD "  Add", C_GREEN, true);
@@ -252,7 +252,7 @@ static void refreshAddList() {
     lv_obj_remove_flag(add, LV_OBJ_FLAG_CLICKABLE);   // the whole row is the button
   }
   lv_label_set_text(addStatus, n ? ICO_WIFI_FIND "  Printers found on your network - tap one to add it"
-                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality and Prusa printers...");
+                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality, Prusa and Snapmaker printers...");
 }
 
 void setup_add_printer_open() {
@@ -305,6 +305,9 @@ static const char* brandHint(uint8_t b) {
   if (b == BRAND_PRUSA)
     return "BETA - PrusaLink (MK4, MK3.9, XL, MINI+, Core One): user \"maker\" and the password from the printer: "
            "Settings > Network > PrusaLink. Or leave the user empty and enter an API key.";
+  if (b == BRAND_SNAPMAKER)
+    return "BETA - Snapmaker U1 (also other Klipper printers with Moonraker): only the IP address is needed. "
+           "API key only if Moonraker asks for a login.";
   return "Access code: printer screen > Settings > Network / WLAN. LAN Only mode is not needed.";
 }
 
@@ -327,9 +330,14 @@ static void buildPics() {
   lv_obj_set_pos(cap, 0, 0);
   const int tw = 70, gap = 5;
   int x = 0;
-  for (uint8_t i = 0; i < PIC_COUNT; i++) {
-    int b = printer_pic_brand(i);
-    if (i != PIC_AUTO && b >= 0 && b != formBrand) continue;
+  // Auto, the maker's pictures, then the fun ones (new pictures are appended to the list)
+  uint8_t order[PIC_COUNT];
+  int no = 0;
+  order[no++] = PIC_AUTO;
+  for (uint8_t i = 1; i < PIC_COUNT; i++) if (printer_pic_brand(i) == formBrand) order[no++] = i;
+  for (uint8_t i = 1; i < PIC_COUNT; i++) if (printer_pic_brand(i) < 0) order[no++] = i;
+  for (int k = 0; k < no; k++) {
+    uint8_t i = order[k];
     lv_obj_t* t = ui_panel(fPicBox, x, 20, tw, 96);
     x += tw + gap;
     lv_obj_set_style_bg_color(t, C_PANEL, 0);
@@ -361,16 +369,19 @@ static void showBrand() {
     lv_obj_set_style_text_color(lv_obj_get_child(fBrandBtn[b], 0), b == formBrand ? lv_color_white() : C_TEXT, 0);
   }
   bool row2 = formBrand != BRAND_CREALITY;
+  bool snap = formBrand == BRAND_SNAPMAKER;   // Snapmaker: only the (optional) API key in the second row
   for (lv_obj_t* ta : { fSerial, fCode }) {
     lv_obj_t* cap = (lv_obj_t*)lv_obj_get_user_data(ta);
-    if (row2) { lv_obj_remove_flag(ta, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(cap, LV_OBJ_FLAG_HIDDEN); }
+    bool show = row2 && !(snap && ta == fSerial);
+    if (show) { lv_obj_remove_flag(ta, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(cap, LV_OBJ_FLAG_HIDDEN); }
     else { lv_obj_add_flag(ta, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(cap, LV_OBJ_FLAG_HIDDEN); }
   }
   bool prusa = formBrand == BRAND_PRUSA;
   lv_label_set_text((lv_obj_t*)lv_obj_get_user_data(fSerial), prusa ? "PRUSALINK USER" : "SERIAL NUMBER");
-  lv_label_set_text((lv_obj_t*)lv_obj_get_user_data(fCode), prusa ? "PASSWORD / API KEY" : "ACCESS CODE");
+  lv_label_set_text((lv_obj_t*)lv_obj_get_user_data(fCode),
+                    prusa ? "PASSWORD / API KEY" : snap ? "API KEY (OPTIONAL)" : "ACCESS CODE");
   lv_textarea_set_placeholder_text(fSerial, prusa ? "maker" : "e.g. 01P00A000000000");
-  lv_textarea_set_placeholder_text(fCode, prusa ? "from the printer menu" : "8 characters");
+  lv_textarea_set_placeholder_text(fCode, prusa ? "from the printer menu" : snap ? "usually empty" : "8 characters");
   lv_label_set_text(fMsg, brandHint(formBrand));
   lv_obj_set_style_text_color(fMsg, C_DIM, 0);
   // without the second row of fields, hint and Save move up
@@ -424,6 +435,8 @@ static void formSave(lv_event_t*) {
   } else if (prusa) {
     strlcpy(c.serial, lv_textarea_get_text(fSerial), sizeof(c.serial));   // PrusaLink user (empty: API key)
     strlcpy(secret, lv_textarea_get_text(fCode), sizeof(secret));
+  } else if (formBrand == BRAND_SNAPMAKER) {
+    strlcpy(secret, lv_textarea_get_text(fCode), sizeof(secret));         // Moonraker API key, usually empty
   }
   // the model belongs to the maker (Creality / Prusa fill it in themselves after connecting)
   if (formBrand == formBrandOrig) strlcpy(c.model, formModel, sizeof(c.model));
@@ -492,9 +505,10 @@ void setup_printer_form(int slot, const Discovered* d) {
   lv_obj_t* mk = ui_label(b, F12, C_DIM, "MAKER");
   lv_obj_set_pos(mk, 24, 16);
   for (uint8_t i = 0; i < BRAND_COUNT; i++) {
-    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : brandName(i), C_TEXT, true);
-    lv_obj_set_pos(bt, 90 + i * 150, 6);
-    lv_obj_set_width(bt, 140);
+    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : i == BRAND_SNAPMAKER ? "Snapmaker (beta)" : brandName(i),
+                             C_TEXT, true);
+    lv_obj_set_pos(bt, 90 + i * 162, 6);
+    lv_obj_set_width(bt, 154);
     lv_obj_add_event_cb(bt, brandClick, LV_EVENT_CLICKED, (void*)(intptr_t)i);
     lv_obj_set_style_opa(bt, LV_OPA_40, LV_STATE_DISABLED);
     if (d && i != brand) lv_obj_add_state(bt, LV_STATE_DISABLED);
@@ -504,7 +518,8 @@ void setup_printer_form(int slot, const Discovered* d) {
   fName = field(b, 24, Y, w, "NAME ON THE DISPLAY", c.name, "e.g. P1S");
   fIp = field(b, 24 + w + 16, Y, w, "IP ADDRESS", c.ip, "e.g. 192.168.1.50");
   fSerial = field(b, 24, Y + 66, w, "SERIAL NUMBER", c.serial, "e.g. 01P00A000000000");
-  fCode = field(b, 24 + w + 16, Y + 66, w, "ACCESS CODE", brand == BRAND_PRUSA ? secret : c.code, "8 characters");
+  fCode = field(b, 24 + w + 16, Y + 66, w, "ACCESS CODE",
+                brand == BRAND_PRUSA || brand == BRAND_SNAPMAKER ? secret : c.code, "8 characters");
   fMsg = ui_label(b, F12, C_DIM, "");
   lv_obj_set_pos(fMsg, 24, Y + 136);
   lv_obj_set_width(fMsg, SCREEN_W - 48 - 150);

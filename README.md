@@ -1,6 +1,6 @@
 # Open Deck
 
-**All your 3D printers at a glance on a 7" touchscreen.** Progress, time left, preview image, temperatures, filament, pause and stop, for Bambu Lab, Creality and Prusa printers.
+**All your 3D printers at a glance on a 7" touchscreen.** Progress, time left, preview image, temperatures, filament, pause and stop, for Bambu Lab, Creality, Prusa and Snapmaker U1 printers.
 
 Open Deck runs **only in your own network**: no cloud, no account, no Raspberry Pi, no Home Assistant, no internet connection needed. One ESP32 display talks to the printers directly.
 
@@ -30,8 +30,11 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 | **Bambu Lab** | X1 / X1C / X1E, P1P, P1S, A1, A1 mini, H2D, H2S, H3C | MQTT over TLS; serial number + LAN access code; found automatically | tested |
 | **Creality** | K1 / K1C / K1 Max / K1 SE, K2 / K2 Pro / K2 Plus, Hi, Ender-3 V3 KE / Plus, SparkX i7 (Creality OS) | WebSocket on port 9999, preview over Moonraker (port 7125); only the IP address | tested on SparkX i7 |
 | **Prusa** | MK4 / MK4S, MK3.9 / MK3.5, XL, MINI+, Core One (PrusaLink) | PrusaLink HTTP API, user `maker` + password from the printer menu (or an API key) | **beta, untested** |
+| **Snapmaker** | U1 (also other Klipper printers with Moonraker) | Moonraker HTTP API on port 7125 (or 80); only the IP address, API key only if Moonraker asks for a login | **beta, untested** |
 
 **Prusa owners wanted:** the Prusa support is written from the official PrusaLink API but has not been tested on a printer yet. If you can help, see [docs/prusa-beta-testers.md](docs/prusa-beta-testers.md).
+
+**Snapmaker U1 owners wanted:** the U1 support is written from the Moonraker API, which the U1 runs. If you can help, see [docs/snapmaker-u1-beta-testers.md](docs/snapmaker-u1-beta-testers.md). The Snapmaker 2.0 (A150 / A250 / A350), J1 and Artisan use other, undocumented protocols and are not supported.
 
 ## Features
 
@@ -40,12 +43,12 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 - The **card edge color** shows the state: green printing / preparing, yellow paused, red failed, blue finished, white idle, orange wrong access code, no edge offline.
 - **Progress ring** with the **preview image** of the model (in color), time left and finish time.
 - Buttons right on the card: **Resume**, **Dismiss** (finished / failed), **Edit printer** (wrong access code).
-- A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
+- A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa, Snapmaker U1) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
 
 **Details and control**
 - Detail page: nozzle, bed and chamber temperature, fans, print speed (4 steps), light, pause / resume / stop.
 - Loaded filament colors; **Filament page** with all AMS slots of a printer.
-- **Camera snapshot** for printers with a snapshot camera (Bambu A1 / P1, Creality K1 series, Prusa with a camera on PrusaLink).
+- **Camera snapshot** for printers with a snapshot camera (Bambu A1 / P1, Creality K1 series, Prusa with a camera on PrusaLink, Klipper webcams that offer a JPEG snapshot).
 - **History** of finished and failed prints with **statistics**: number of prints, success rate, print time, per printer.
 
 **Display**
@@ -76,6 +79,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
   | Bambu Lab | serial number and **LAN access code** (printer screen → Settings → Network / WLAN). LAN Only mode is not needed. |
   | Creality | the **IP address** (printer screen → Settings → Network) |
   | Prusa | IP address, PrusaLink user `maker` and the **password** (printer → Settings → Network → PrusaLink) |
+  | Snapmaker U1 | the **IP address** (printer screen → network settings) |
 
   Printer and display must be in the same network.
 
@@ -101,7 +105,7 @@ The first build rebuilds ESP-IDF with display-optimized settings and takes **10�
 ## First start
 
 1. Choose your WiFi and enter the password.
-2. **Settings → Add Printer.** Bambu Lab printers in your network are listed right away; Creality and Prusa printers are searched too (this takes longer). Tap a printer, or use **Enter manually**: choose the maker, then fill in the fields.
+2. **Settings → Add Printer.** Bambu Lab printers in your network are listed right away; Creality, Prusa and Snapmaker U1 printers are searched too (this takes longer). Tap a printer, or use **Enter manually**: choose the maker, then fill in the fields.
 3. Optional in the settings: dashboard name, time zone, screensaver, look, brightness, night mode.
 
 All settings are stored on the display (and on the SD card, if one is inserted).
@@ -111,6 +115,7 @@ All settings are stored on the display (and on the SD card, if one is inserted).
 - **Bambu Lab:** the image is read from the print file on the printer, so the printer must keep the file: printers with SD card / USB stick usually do; for **H2D / H2S** insert a USB stick and enable **"Store sent files on external storage"**.
 - **Creality:** read from the G-code over Moonraker (port 7125).
 - **Prusa:** the thumbnail from PrusaLink.
+- **Snapmaker U1:** the slicer's thumbnail from Moonraker (or from the G-code, like Creality).
 
 Without a stored file the card shows ring and time, but no picture.
 
@@ -134,7 +139,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 
 - **Serial log:** connect USB and open a serial monitor at 115200 baud (`pio device monitor`). Every start prints why the display started (power on, crash, watchdog …) and the stored printers.
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
-- **"Wrong code":** Bambu access code or PrusaLink password is wrong; tap **Edit printer** on the card.
+- **"Wrong code":** Bambu access code or PrusaLink password is wrong (Snapmaker: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
 - **Camera:** printers that only stream video (Bambu X1 / H2, Creality K2 / SparkX) are not supported; decoding video is too heavy for the display.
 
 ## Settings at build time (`src/config.h`)
@@ -160,8 +165,9 @@ The file holds no personal data: WiFi and printers are entered on the touchscree
 | `src/net.cpp` | WiFi, Bambu Lab search (SSDP), MQTT over TLS, status parsing, commands |
 | `src/creality.cpp` | Creality OS driver (WebSocket) |
 | `src/prusa.cpp`, `src/http_util.cpp` | PrusaLink driver; small HTTP client with Digest login |
-| `src/discover.cpp` | network search for Creality / Prusa |
-| `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink), SD cache |
+| `src/moonraker.cpp` | Snapmaker U1 / Klipper driver (Moonraker HTTP API) |
+| `src/discover.cpp` | network search for Creality / Prusa / Snapmaker U1 |
+| `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink, Moonraker), SD cache |
 | `src/camera.cpp` | camera snapshots |
 | `src/storage.cpp`, `src/backup.cpp`, `src/sdcard.cpp` | settings in NVS flash, SD backup, SD card |
 | `src/ui_*.cpp`, `src/saver.cpp`, `src/ui_theme.cpp` | user interface, screensaver, looks |
@@ -203,4 +209,4 @@ Third-party parts keep their own licenses:
 - Libraries (downloaded at build time): LVGL (MIT), ArduinoJson (MIT).
 - Web installer: ESP Web Tools (Apache License 2.0), loaded from a CDN.
 
-Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality or Prusa Research. All product names are trademarks of their owners.
+Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality, Prusa Research or Snapmaker. All product names are trademarks of their owners.

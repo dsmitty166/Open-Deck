@@ -110,6 +110,7 @@ static void sendCreality(uint8_t s, const char* key, int value) {
 void cmd_pause_resume(uint8_t s) {
   bool paused = ui_job(s) == ST_PAUSE;
   if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, paused ? "resume" : "pause");
+  else if (printer_brand(s) == BRAND_SNAPMAKER) moonraker_command(s, paused ? "resume" : "pause");
   else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "pause", paused ? 0 : 1);
   else sendPrint(s, paused ? "resume" : "pause", "");
   ui_toast(paused ? "Resume sent" : "Pause sent");
@@ -118,6 +119,7 @@ void cmd_pause_resume(uint8_t s) {
 static void stopConfirmed(void* u) {
   uint8_t s = (uint8_t)(intptr_t)u;
   if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, "stop");
+  else if (printer_brand(s) == BRAND_SNAPMAKER) moonraker_command(s, "stop");
   else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "stop", 1);
   else sendPrint(s, "stop", "");
   ui_toast("Stop sent");
@@ -146,9 +148,16 @@ void cmd_light(uint8_t s) {
 }
 
 void cmd_speed(uint8_t s, int level) {
-  if (printer_brand(s) == BRAND_CREALITY) {   // same steps as Bambu: 50 / 100 / 124 / 166 %
-    static const int PCT[4] = { 50, 100, 124, 166 };
+  static const int PCT[4] = { 50, 100, 124, 166 };   // same steps as Bambu
+  if (printer_brand(s) == BRAND_CREALITY) {
     sendCreality(s, "setFeedratePct", PCT[constrain(level, 1, 4) - 1]);
+    ui_toast("Speed changed");
+    return;
+  }
+  if (printer_brand(s) == BRAND_SNAPMAKER) {   // Klipper: M220 S<percent>
+    char c[16];
+    snprintf(c, sizeof(c), "speed %d", PCT[constrain(level, 1, 4) - 1]);
+    moonraker_command(s, c);
     ui_toast("Speed changed");
     return;
   }
@@ -439,7 +448,8 @@ void detail_update(uint8_t s) {
   setEnabled(bPause, canPause);
   setEnabled(bStop, canPause);
   bool prusa = printer_brand(s) == BRAND_PRUSA;   // PrusaLink has no light or speed command
-  setEnabled(bLight, on && !prusa);
+  bool noLight = prusa || printer_brand(s) == BRAND_SNAPMAKER;   // Klipper: no standard light command
+  setEnabled(bLight, on && !noLight);
   ui_set_text(bLightIco, st.light == 1 ? ICO_LIGHT : ICO_LIGHT_OFF);
   lv_obj_set_style_text_color(bLightIco, st.light == 1 ? C_GREEN : C_TEXT, 0);
 
@@ -504,6 +514,7 @@ void detail_update(uint8_t s) {
     }
   } else if (on && st.printError) {
     if (printer_brand(s) == BRAND_BAMBU) snprintf(b, sizeof(b), ICO_WARNING " Print error %08X", (unsigned)st.printError);
+    else if (printer_brand(s) == BRAND_SNAPMAKER) snprintf(b, sizeof(b), ICO_WARNING " Klipper is not ready - see the printer screen");
     else snprintf(b, sizeof(b), ICO_WARNING " Error %lu on the printer - see its screen", (unsigned long)st.printError);
   }
   ui_set_text(rMsg, b);
