@@ -480,11 +480,9 @@ void detail_update(uint8_t s) {
     }
   }
 
-  const char* mn = modelName(g_snapCfg[s].model);
   ui_set_text(rBrand, g_snapCfg[s].name);
   char modelTxt[48];
-  if (printer_brand(s) == BRAND_BAMBU) strlcpy(modelTxt, mn[0] ? mn : "Bambu Lab", sizeof(modelTxt));
-  else snprintf(modelTxt, sizeof(modelTxt), "%s %s", brandName(printer_brand(s)), mn);
+  brandModelText(printer_brand(s), g_snapCfg[s].model, modelTxt, sizeof(modelTxt));
   ui_set_text(rModel, modelTxt);
   ui_set_text(rState, ui_state_text(s));
   lv_obj_set_style_text_color(rState, ui_state_color(s), 0);

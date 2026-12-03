@@ -595,10 +595,8 @@ void page_settings_build(lv_obj_t* parent) {
     r = row(s, 48);
     lv_obj_t* n = ui_label(r, B16, C_TEXT, g_snapCfg[slot].name);
     lv_obj_set_pos(n, 0, 2);
-    const char* mn = modelName(g_snapCfg[slot].model);
     char mt[48];
-    if (printer_brand(slot) == BRAND_BAMBU) strlcpy(mt, mn[0] ? mn : "Bambu Lab", sizeof(mt));
-    else snprintf(mt, sizeof(mt), "%s %s", brandName(printer_brand(slot)), mn);
+    brandModelText(printer_brand(slot), g_snapCfg[slot].model, mt, sizeof(mt));
     snprintf(b, sizeof(b), "%s   \xC2\xB7   %s   \xC2\xB7   %s", mt, g_snapCfg[slot].ip, ui_state_text(slot));
     lv_obj_t* d = ui_label(r, F12, C_DIM, b);
     lv_obj_set_pos(d, 0, 26);

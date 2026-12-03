@@ -242,8 +242,10 @@ static void refreshAddList() {
     const char* mn = modelName(d->model);
     lv_obj_t* nm = ui_label(r, B16, C_TEXT, d->name[0] ? d->name : mn);
     lv_obj_set_pos(nm, 60, 10);
-    char sub[96];
-    snprintf(sub, sizeof(sub), "%s %s   \xC2\xB7   %s%s", brandName(d->brand), strcmp(mn, d->name) ? mn : "", d->ip,
+    char sub[96], bm[40];
+    if (d->brand == BRAND_SNAPMAKER) brandModelText(d->brand, d->model, bm, sizeof(bm));   // "Snapmaker U1" / "Klipper"
+    else snprintf(bm, sizeof(bm), "%s %s", brandName(d->brand), strcmp(mn, d->name) ? mn : "");
+    snprintf(sub, sizeof(sub), "%s   \xC2\xB7   %s%s", bm, d->ip,
              d->brand == BRAND_PRUSA || d->brand == BRAND_SNAPMAKER ? "   \xC2\xB7   beta" : "");
     lv_obj_t* sl = ui_label(r, F12, C_DIM, sub);
     lv_obj_set_pos(sl, 60, 34);
@@ -252,7 +254,7 @@ static void refreshAddList() {
     lv_obj_remove_flag(add, LV_OBJ_FLAG_CLICKABLE);   // the whole row is the button
   }
   lv_label_set_text(addStatus, n ? ICO_WIFI_FIND "  Printers found on your network - tap one to add it"
-                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality, Prusa and Snapmaker printers...");
+                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality, Prusa and Klipper printers...");
 }
 
 void setup_add_printer_open() {
@@ -306,8 +308,8 @@ static const char* brandHint(uint8_t b) {
     return "BETA - PrusaLink (MK4, MK3.9, XL, MINI+, Core One): user \"maker\" and the password from the printer: "
            "Settings > Network > PrusaLink. Or leave the user empty and enter an API key.";
   if (b == BRAND_SNAPMAKER)
-    return "BETA - Snapmaker U1 (also other Klipper printers with Moonraker): only the IP address is needed. "
-           "API key only if Moonraker asks for a login.";
+    return "BETA - Klipper printers with Moonraker (Snapmaker U1, Voron, RatRig, Sovol, ...): only the IP "
+           "address is needed. API key only if Moonraker asks for a login.";
   return "Access code: printer screen > Settings > Network / WLAN. LAN Only mode is not needed.";
 }
 
@@ -505,7 +507,7 @@ void setup_printer_form(int slot, const Discovered* d) {
   lv_obj_t* mk = ui_label(b, F12, C_DIM, "MAKER");
   lv_obj_set_pos(mk, 24, 16);
   for (uint8_t i = 0; i < BRAND_COUNT; i++) {
-    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : i == BRAND_SNAPMAKER ? "Snapmaker (beta)" : brandName(i),
+    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : i == BRAND_SNAPMAKER ? "Klipper / U1 (beta)" : brandName(i),
                              C_TEXT, true);
     lv_obj_set_pos(bt, 90 + i * 162, 6);
     lv_obj_set_width(bt, 154);

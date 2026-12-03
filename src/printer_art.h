@@ -11,7 +11,8 @@ enum PrinterPic : uint8_t {
   PIC_CR_K1, PIC_CR_K1MAX, PIC_CR_K2, PIC_CR_ENDER3V3, PIC_CR_HI, PIC_CR_SPARKX,    // Creality
   PIC_PR_MK4, PIC_PR_MINI, PIC_PR_XL, PIC_PR_COREONE,                              // Prusa
   PIC_LOGO, PIC_SMILE,                                                             // for every maker
-  PIC_SM_U1,                                                                       // Snapmaker
+  PIC_SM_U1,                                                                       // Klipper: Snapmaker U1
+  PIC_KLIPPER,                                                                     // Klipper: generic CoreXY
   PIC_COUNT
 };
 const char* printer_pic_name(uint8_t pic);                  // "X1", "K1 / K1C", "MK4" ...

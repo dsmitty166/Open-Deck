@@ -173,9 +173,17 @@ const char* brandName(uint8_t b) {
   switch (b) {
     case BRAND_CREALITY: return "Creality";
     case BRAND_PRUSA:    return "Prusa";
-    case BRAND_SNAPMAKER: return "Snapmaker";
+    case BRAND_SNAPMAKER: return "Klipper";
     default:             return "Bambu Lab";
   }
+}
+
+// "P1S", "Creality K1C", "Prusa MK4", "Snapmaker U1", "Klipper"
+void brandModelText(uint8_t brand, const char* code, char* out, size_t n) {
+  const char* mn = modelName(code);
+  if (brand == BRAND_BAMBU) strlcpy(out, mn[0] ? mn : "Bambu Lab", n);
+  else if (brand == BRAND_SNAPMAKER) strlcpy(out, mn[0] ? mn : "Klipper", n);   // U1 names its maker itself
+  else snprintf(out, n, "%s %s", brandName(brand), mn);
 }
 
 void storage_set_demo(bool on) { prefs.putBool("demo", on); }
@@ -275,10 +283,12 @@ const char* modelName(const char* code) {
   static const char* const MAP[][2] = {
     { "BL-P001", "X1 Carbon" }, { "BL-P002", "X1" }, { "C13", "X1E" },
     { "C11", "P1P" }, { "C12", "P1S" }, { "N1", "A1 mini" }, { "N2S", "A1" },
-    { "O1D", "H2D" }, { "O1S", "H2S" }, { "N10", "H3C" },
+    { "O1D", "H2D" }, { "O1S", "H2S" }, { "N10", "H3C" }, { "N7", "P2S" },
     // Creality board codes (the K1 family reports its name directly, e.g. "K1C")
     { "F022", "SparkX i7" }, { "F021", "K2" }, { "F012", "K2 Pro" }, { "F008", "K2 Plus" }, { "F018", "Hi" },
     { "F005", "Ender-3 V3 KE" }, { "F002", "Ender-3 V3 Plus" }, { "F001", "Ender-3 V3" },
+    // Klipper (Moonraker): the U1 is recognized by its host name, everything else is generic
+    { "U1", "Snapmaker U1" }, { "Klipper", "" },
   };
   if (!code || !code[0]) return "";
   for (auto& m : MAP)

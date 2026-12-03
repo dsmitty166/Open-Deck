@@ -212,11 +212,12 @@ static void checkMoonraker(const char* ip) {
     JsonDocument doc;
     if (deserializeJson(doc, (const char*)buf, n) || doc["result"].isNull()) return;
     const char* h = doc["result"]["hostname"] | "";
-    strlcpy(d.name, h[0] ? h : "Snapmaker", sizeof(d.name));
-    strlcpy(d.model, strcasestr(h, "snapmaker") || strcasestr(h, "u1") ? "U1" : "Klipper", sizeof(d.model));
-  } else if (st == 401 || st == 403) {
-    strlcpy(d.name, "Snapmaker", sizeof(d.name));
-    strlcpy(d.model, "U1", sizeof(d.model));
+    bool u1 = strcasestr(h, "snapmaker") || strcasestr(h, "u1");
+    strlcpy(d.name, h[0] ? h : u1 ? "Snapmaker U1" : "Klipper", sizeof(d.name));
+    strlcpy(d.model, u1 ? "U1" : "Klipper", sizeof(d.model));
+  } else if (st == 401 || st == 403) {   // login wanted: no host name to tell which printer it is
+    strlcpy(d.name, "Klipper", sizeof(d.name));
+    strlcpy(d.model, "Klipper", sizeof(d.model));
   } else {
     return;
   }

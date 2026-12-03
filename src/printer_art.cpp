@@ -18,14 +18,14 @@ uint8_t printer_pic_auto(const char* code, uint8_t brand) {
     if (!strcmp(code, "F022") || strcasestr(code, "sparkx")) return PIC_CR_SPARKX;
     return PIC_CR_K1;
   }
-  if (brand == BRAND_SNAPMAKER) return PIC_SM_U1;
+  if (brand == BRAND_SNAPMAKER) return !strcmp(code, "U1") ? PIC_SM_U1 : PIC_KLIPPER;
   if (brand == BRAND_PRUSA) {
     if (strcasestr(code, "mini")) return PIC_PR_MINI;
     if (strcasestr(code, "xl")) return PIC_PR_XL;
     if (strcasestr(code, "core")) return PIC_PR_COREONE;
     return PIC_PR_MK4;   // MK4 / MK4S / MK3.9 / MK3.5 / MK3S
   }
-  if (!strcmp(code, "C12")) return PIC_P1S;
+  if (!strcmp(code, "C12") || !strcmp(code, "N7")) return PIC_P1S;   // P1S, P2S (closed box)
   if (!strcmp(code, "C11")) return PIC_P1P;
   if (!strcmp(code, "N2S")) return PIC_A1;
   if (!strcmp(code, "N1")) return PIC_A1MINI;
@@ -36,11 +36,11 @@ uint8_t printer_pic_auto(const char* code, uint8_t brand) {
 
 const char* printer_pic_name(uint8_t pic) {
   static const char* const N[PIC_COUNT] = {
-    "Auto", "X1", "P1S", "P1P", "A1", "A1 mini", "H2D", "H2S / H3C",
+    "Auto", "X1", "P1S / P2S", "P1P", "A1", "A1 mini", "H2D", "H2S / H3C",
     "K1 / K1C", "K1 Max", "K2", "Ender-3 V3", "Hi", "SparkX i7",
     "MK4 / MK3", "MINI", "XL", "Core One",
     "Open Deck", "Smiley",
-    "U1" };
+    "U1", "Klipper" };
   return pic < PIC_COUNT ? N[pic] : "";
 }
 
@@ -48,7 +48,7 @@ int printer_pic_brand(uint8_t pic) {
   if (pic >= PIC_X1 && pic <= PIC_H2S) return BRAND_BAMBU;
   if (pic >= PIC_CR_K1 && pic <= PIC_CR_SPARKX) return BRAND_CREALITY;
   if (pic >= PIC_PR_MK4 && pic <= PIC_PR_COREONE) return BRAND_PRUSA;
-  if (pic == PIC_SM_U1) return BRAND_SNAPMAKER;
+  if (pic == PIC_SM_U1 || pic == PIC_KLIPPER) return BRAND_SNAPMAKER;
   return -1;
 }
 
@@ -333,7 +333,7 @@ static void drawPrCoreOne(Painter& p) {
 }
 
 // ---------------------------------------------------------------------
-//  Snapmaker
+//  Klipper (Moonraker): Snapmaker U1 and a generic CoreXY printer
 // ---------------------------------------------------------------------
 // U1: light gray cube-shaped CoreXY toolchanger, four toolheads parked along the front of
 // the top, big front opening, screen in the base on the right
@@ -353,6 +353,26 @@ static void drawSmU1(Painter& p) {
   p.rect(16, 84, 40, 86, 0x9EA4AA, 1);                                    // front edge detail
   p.rect(12, 92, 20, 95, EDGE, 1);                                        // feet
   p.rect(80, 92, 88, 95, EDGE, 1);
+}
+
+// Generic Klipper printer (Voron-style): open CoreXY cube of aluminium extrusions, toolhead
+// on the gantry, bed low in the frame, small screen on the front skirt
+static void drawKlipper(Painter& p) {
+  const uint32_t EXT = 0x2E3135, KL = 0xD9473B;   // extrusions, Klipper red
+  p.rect(10, 80, 90, 93, EXT, 2, 1.4f, EDGE);                             // skirt
+  p.rect(43, 83.5f, 57, 89.5f, 0x5BA8F5, 1.2f, 1, GEDGE);                 // screen
+  p.rect(10, 6, 16, 82, EXT, 1.5f, 1.4f, EDGE);                           // left posts
+  p.rect(84, 6, 90, 82, EXT, 1.5f, 1.4f, EDGE);                           // right posts
+  p.rect(10, 6, 90, 12, EXT, 1.5f, 1.4f, EDGE);                           // top frame
+  p.frame(16, 12, 84, 80, GEDGE, 1.0f, 1);                                // panels
+  p.line(16, 30, 84, 30, PART, 1.8f);                                     // gantry
+  p.rect(43, 22, 57, 36, KL, 2.5f, 1, EDGE);                              // toolhead
+  p.rect(48.4f, 36, 51.6f, 39.5f, PART);
+  p.rect(22, 62, 78, 65.5f, PART, 1);                                     // bed
+  p.line(30, 65.5f, 30, 80, GEDGE, 1.2f);                                 // z rails
+  p.line(70, 65.5f, 70, 80, GEDGE, 1.2f);
+  p.rect(13, 93, 21, 96, EDGE, 1);                                        // feet
+  p.rect(79, 93, 87, 96, EDGE, 1);
 }
 
 // ---------------------------------------------------------------------
@@ -427,6 +447,7 @@ const lv_image_dsc_t* printer_pic(uint8_t pic, const char* modelCode, int size, 
     case PIC_LOGO:        drawLogo(p); break;
     case PIC_SMILE:       drawSmile(p); break;
     case PIC_SM_U1:       drawSmU1(p); break;
+    case PIC_KLIPPER:     drawKlipper(p); break;
     default:         drawEnclosed(p, 12, 8, 88, 91, 0x2A2C2F, 14, false, 1); break;   // X1
   }
   lv_canvas_finish_layer(canvas, &layer);

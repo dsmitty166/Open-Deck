@@ -71,10 +71,12 @@ enum Brand : uint8_t {
   BRAND_BAMBU,      // MQTT over TLS (8883), FTPS preview, SSDP search
   BRAND_CREALITY,   // Creality OS (K1, K2, Hi, Ender-3 V3 KE, SparkX): WebSocket 9999, Moonraker preview
   BRAND_PRUSA,      // PrusaLink (MK4/MK4S, MK3.9/3.5, XL, MINI+, Core One): HTTP + Digest login (beta)
-  BRAND_SNAPMAKER,  // Snapmaker U1 (and other Klipper printers): Moonraker HTTP API, port 7125 or 80 (beta)
+  BRAND_SNAPMAKER,  // Klipper printers incl. Snapmaker U1: Moonraker HTTP API, port 7125 or 80 (beta).
+                    // Old name kept (the number is stored); shown as "Klipper".
   BRAND_COUNT
 };
-const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Snapmaker"
+const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Klipper"
+void brandModelText(uint8_t brand, const char* modelCode, char* out, size_t n);   // "Prusa MK4", "Snapmaker U1"
 
 struct PrinterSlot {
   bool          used = false;
