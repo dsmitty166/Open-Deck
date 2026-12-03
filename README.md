@@ -1,5 +1,9 @@
 # Open Deck
 
+![Open Deck in its 3D-printed case](docs/images/open-deck.jpg)
+
+**3D-printable case on MakerWorld: [Open Deck – a 3D printer dashboard](https://makerworld.com/en/models/3732889-open-deck-a-3d-printer-dashboard)** (assembly: [Case](#case-3d-printed))
+
 **All your 3D printers at a glance on a 7" touchscreen.** Progress, time left, preview image, temperatures, filament, pause and stop, for Bambu Lab, Creality, Prusa and Klipper printers (incl. Snapmaker U1).
 
 Open Deck runs **only in your own network**: no cloud, no account, no Raspberry Pi, no Home Assistant, no internet connection needed. One ESP32 display talks to the printers directly.
@@ -82,6 +86,25 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
   | Klipper / Snapmaker U1 | the **IP address** (the one you open Mainsail / Fluidd with; U1: printer screen → network settings) |
 
   Printer and display must be in the same network.
+
+## Case (3D printed)
+
+The case is on MakerWorld: **[Open Deck – a 3D printer dashboard](https://makerworld.com/en/models/3732889-open-deck-a-3d-printer-dashboard)**.
+
+**Printed parts:** Front Frame, Front Bezel, PCB Box, Foot Left, Foot Right, Button Boot, Button Reset, Switch Slider.
+
+**Hardware:** 10 × Ruthex M3 × 5.7 heat inserts, 14 × M3 × 8 countersunk screws (ISO 10642 / DIN 7991). No heat inserts? A version without heat inserts will follow on MakerWorld.
+
+**Assembly**
+
+1. Print all parts.
+2. **Heat inserts:** press the 10 inserts into the Front Bezel and the two feet with a soldering iron (approx. 220–250 °C). Keep them straight and flush.
+3. **Legs:** screw the left and right foot to the Front Frame.
+4. **Screen:** place the display into the Front Frame from the front.
+5. **Buttons and slider:** put the BOOT and RESET buttons and the switch slider into the PCB Box.
+6. **PCB Box:** slide it slowly onto the back of the display until it sits in the correct position. The buttons and slider must line up with the switches on the board.
+7. **Test:** press both buttons and move the slider. You should feel each one click. Only then screw the PCB Box in place.
+8. **Front:** put the Front Bezel on and screw it in from the back.
 
 ## Install
 
