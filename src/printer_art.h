@@ -13,6 +13,7 @@ enum PrinterPic : uint8_t {
   PIC_LOGO, PIC_SMILE,                                                             // for every maker
   PIC_SM_U1,                                                                       // Klipper: Snapmaker U1
   PIC_KLIPPER,                                                                     // Klipper: generic CoreXY
+  PIC_EL_CC, PIC_EL_NEPTUNE, PIC_EL_SATURN, PIC_EL_MARS,                           // Elegoo
   PIC_COUNT
 };
 const char* printer_pic_name(uint8_t pic);                  // "X1", "K1 / K1C", "MK4" ...
@@ -22,5 +23,5 @@ const lv_image_dsc_t* printer_pic(uint8_t pic, const char* modelCode, int size, 
 inline const lv_image_dsc_t* printer_art(const char* modelCode, int size) { return printer_pic(PIC_AUTO, modelCode, size); }
 
 // Small drawn icons that Material Icons does not have (Bambu style)
-enum ArtIcon { ART_NOZZLE, ART_BED };
+enum ArtIcon { ART_NOZZLE, ART_BED, ART_UV };   // ART_UV: UV LED of a resin printer
 const lv_image_dsc_t* icon_art(ArtIcon kind, int size, lv_color_t col);

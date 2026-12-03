@@ -29,6 +29,8 @@ struct Card {
   lv_obj_t *act, *actLbl;
   lv_obj_t *finImg, *finBadge, *finTitle, *finTime;
   lv_obj_t *temps, *noz, *bed, *amsDot, *amsV;
+  lv_obj_t *nozIco, *bedIco, *nozCap, *bedCap, *amsCap;   // resin printers: other icons and captions
+  int8_t   resin = -1;                                    // what the cells show now (-1 not set)
   int8_t   pos = -1;
 };
 
@@ -218,7 +220,8 @@ static lv_obj_t* centered(lv_obj_t* parent, const lv_font_t* f, lv_color_t col, 
   return l;
 }
 
-static lv_obj_t* tempCell(lv_obj_t* parent, int x, int w, ArtIcon icon, const char* cap) {
+static lv_obj_t* tempCell(lv_obj_t* parent, int x, int w, ArtIcon icon, const char* cap, lv_obj_t** ico,
+                          lv_obj_t** capLbl) {
   lv_obj_t* i = lv_image_create(parent);   // drawn icon (nozzle / bed)
   lv_image_set_src(i, icon_art(icon, 22, C_DIM));
   lv_obj_align(i, LV_ALIGN_TOP_MID, x + w / 2 - CARD_W / 2, 5);
@@ -226,6 +229,8 @@ static lv_obj_t* tempCell(lv_obj_t* parent, int x, int w, ArtIcon icon, const ch
   lv_obj_align(v, LV_ALIGN_TOP_MID, x + w / 2 - CARD_W / 2, 30);
   lv_obj_t* c = ui_label(parent, F11, C_DIM, cap);
   lv_obj_align(c, LV_ALIGN_TOP_MID, x + w / 2 - CARD_W / 2, 49);
+  *ico = i;
+  *capLbl = c;
   return v;
 }
 
@@ -253,6 +258,7 @@ static void buildCard(uint8_t s, int pos) {
   lv_obj_set_pos(c.name, 16, 30);
   lv_obj_set_width(c.name, CARD_W - 84);
   lv_label_set_long_mode(c.name, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(c.name, lv_font_get_line_height(lv_obj_get_style_text_font(c.name, LV_PART_MAIN)));   // one line, "..."
   c.state = ui_label(k, S14, C_DIM, "");
   lv_obj_set_pos(c.state, 16, 58);
   lv_obj_set_width(c.state, CARD_W - 32);
@@ -327,8 +333,8 @@ static void buildCard(uint8_t s, int pos) {
   lv_obj_set_style_bg_color(line, C_BORDER, 0);
   lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
   int cw = (CARD_W - 16) / 3;
-  c.noz = tempCell(c.temps, 8, cw, ART_NOZZLE, "NOZZLE");
-  c.bed = tempCell(c.temps, 8 + cw, cw, ART_BED, "BED");
+  c.noz = tempCell(c.temps, 8, cw, ART_NOZZLE, "NOZZLE", &c.nozIco, &c.nozCap);
+  c.bed = tempCell(c.temps, 8 + cw, cw, ART_BED, "BED", &c.bedIco, &c.bedCap);
   // AMS cell: tap -> Filament page of this printer
   lv_obj_t* ams = lv_button_create(c.temps);
   lv_obj_remove_style_all(ams);
@@ -348,6 +354,7 @@ static void buildCard(uint8_t s, int pos) {
   lv_obj_align(c.amsV, LV_ALIGN_TOP_MID, 0, 28);
   lv_obj_t* al = ui_label(ams, F11, C_DIM, "AMS");
   lv_obj_align(al, LV_ALIGN_TOP_MID, 0, 47);
+  c.amsCap = al;
 
   cards_update(s);
   cards_update_thumb(s);
@@ -512,6 +519,26 @@ void cards_update(uint8_t s) {
     ui_set_text(c.symSub, sub);
   }
 
+  // resin printer: UV LED, vat temperature and layer instead of nozzle, bed and filament
+  bool resin = ui_resin(s);
+  if (c.resin != (int8_t)resin) {
+    c.resin = resin;
+    lv_image_set_src(c.nozIco, icon_art(resin ? ART_UV : ART_NOZZLE, 22, C_DIM));
+    lv_label_set_text(c.nozCap, resin ? "UV LED" : "NOZZLE");
+    lv_label_set_text(c.bedCap, resin ? "VAT" : "BED");
+    lv_label_set_text(c.amsCap, resin ? "LAYER" : "AMS");
+    show(c.amsDot, !resin);
+  }
+  if (resin) {
+    ui_fmt_temp(on ? st.uvLed : NAN, b, sizeof(b));
+    ui_set_text(c.noz, b);
+    ui_fmt_temp(on ? st.vat : NAN, b, sizeof(b));
+    ui_set_text(c.bed, b);
+    if (on && st.layer >= 0 && st.totalLayers > 0 && jobActive(j)) snprintf(b, sizeof(b), "%d/%d", st.layer, st.totalLayers);
+    else strcpy(b, "\xE2\x80\x94");
+    ui_set_text(c.amsV, b);
+    return;
+  }
   // temperatures + active filament
   ui_fmt_temp(on ? st.nozzle : NAN, b, sizeof(b));
   ui_set_text(c.noz, b);

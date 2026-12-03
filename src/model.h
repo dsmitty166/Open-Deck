@@ -60,6 +60,8 @@ struct PrinterState {
   uint8_t  trayCount = 0;
   AmsUnit  ams[MAX_AMS];
   uint8_t  amsCount = 0;
+  bool     resin = false;         // resin printer (Elegoo Saturn / Mars): UV LED + vat instead of nozzle + bed
+  float    uvLed = NAN, vat = NAN;   // resin: UV LED and vat (resin tank) temperature
   uint32_t startTime = 0;         // epoch of the job start (from the printer)
   time_t   finishedAt = 0;
   uint32_t version = 0;           // increases on every change
@@ -73,9 +75,11 @@ enum Brand : uint8_t {
   BRAND_PRUSA,      // PrusaLink (MK4/MK4S, MK3.9/3.5, XL, MINI+, Core One): HTTP + Digest login (beta)
   BRAND_SNAPMAKER,  // Klipper printers incl. Snapmaker U1: Moonraker HTTP API, port 7125 or 80 (beta).
                     // Old name kept (the number is stored); shown as "Klipper".
+  BRAND_ELEGOO,     // Elegoo (beta): SDCP over WebSocket 3030 (Centauri Carbon, Saturn / Mars resin printers),
+                    // Neptune 4 family over Moonraker (model code "EN...")
   BRAND_COUNT
 };
-const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Klipper"
+const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Klipper", "Elegoo"
 void brandModelText(uint8_t brand, const char* modelCode, char* out, size_t n);   // "Prusa MK4", "Snapmaker U1"
 
 struct PrinterSlot {
@@ -116,6 +120,7 @@ struct Settings {
   uint8_t nightMode;              // 0 off, 1 darker, 2 screen off (tap to wake)
   uint8_t nightFrom, nightTo;     // hours
   char    saverBg[40];            // screensaver background: "" standard, "*" random, else file in /sd/backgrounds
+  uint8_t saverOff;               // 1 = instead of the clock screensaver the screen turns off (tap to wake)
 };
 
 extern SemaphoreHandle_t g_mtx;
@@ -182,6 +187,17 @@ void     moonraker_start();
 void     moonraker_command(uint8_t slot, const char* cmd);   // "pause", "resume", "stop", "speed 100"
 uint16_t moonraker_port(uint8_t slot);                       // port that answered (0: none yet)
 void     moonraker_url_encode(const char* in, char* out, size_t n);
+
+// ---- elegoo.cpp: Elegoo printers with SDCP (own task) ----
+void elegoo_start();
+void elegoo_command(uint8_t slot, const char* cmd);       // "pause", "resume", "stop", "speed 100", "light 0|1"
+bool elegoo_is_klipper(const char* modelCode);           // Neptune 4 family: Moonraker instead of SDCP
+bool elegoo_is_resin(const char* modelCode);             // Saturn / Mars / Jupiter
+void elegoo_model_code(const char* machineName, char* out, size_t n);   // "Centauri Carbon" -> "ECC"
+// Klipper (Moonraker) is used by: brand Klipper, and Elegoo Neptune 4
+inline bool uses_moonraker(uint8_t brand, const char* modelCode) {
+  return brand == BRAND_SNAPMAKER || (brand == BRAND_ELEGOO && elegoo_is_klipper(modelCode));
+}
 
 // ---- discover.cpp: network search for Creality / Prusa (while the add-printer sheet is open) ----
 void discover_start();

@@ -39,6 +39,7 @@ void storage_load() {
   g_set.nightFrom = prefs.isKey("nfrom") ? prefs.getUChar("nfrom", 22) : 22;
   g_set.nightTo = prefs.isKey("nto") ? prefs.getUChar("nto", 7) : 7;
   if (!prefs.isKey("sbg") || !prefs.getString("sbg", g_set.saverBg, sizeof(g_set.saverBg))) g_set.saverBg[0] = 0;
+  g_set.saverOff = prefs.isKey("soff") ? prefs.getUChar("soff", 0) : 0;
 
   for (uint8_t i = 0; i < MAX_PRINTERS; i++) {
     char k[4];
@@ -129,6 +130,7 @@ void storage_save_settings() {
   putU8("nmode", g_set.nightMode);
   putU8("nfrom", g_set.nightFrom);
   putU8("nto", g_set.nightTo);
+  putU8("soff", g_set.saverOff);
   if (!prefs.isKey("sbg") || prefs.getString("sbg", "") != String(g_set.saverBg)) prefs.putString("sbg", g_set.saverBg);
   board_resync();
 }
@@ -174,6 +176,7 @@ const char* brandName(uint8_t b) {
     case BRAND_CREALITY: return "Creality";
     case BRAND_PRUSA:    return "Prusa";
     case BRAND_SNAPMAKER: return "Klipper";
+    case BRAND_ELEGOO:   return "Elegoo";
     default:             return "Bambu Lab";
   }
 }
@@ -183,6 +186,7 @@ void brandModelText(uint8_t brand, const char* code, char* out, size_t n) {
   const char* mn = modelName(code);
   if (brand == BRAND_BAMBU) strlcpy(out, mn[0] ? mn : "Bambu Lab", n);
   else if (brand == BRAND_SNAPMAKER) strlcpy(out, mn[0] ? mn : "Klipper", n);   // U1 names its maker itself
+  else if (!mn[0]) strlcpy(out, brandName(brand), n);
   else snprintf(out, n, "%s %s", brandName(brand), mn);
 }
 
@@ -289,6 +293,13 @@ const char* modelName(const char* code) {
     { "F005", "Ender-3 V3 KE" }, { "F002", "Ender-3 V3 Plus" }, { "F001", "Ender-3 V3" },
     // Klipper (Moonraker): the U1 is recognized by its host name, everything else is generic
     { "U1", "Snapmaker U1" }, { "Klipper", "" },
+    // Elegoo (codes made by elegoo_model_code from the name the printer reports)
+    { "ECC", "Centauri Carbon" }, { "ECC2", "Centauri Carbon 2" },
+    { "ES4U16K", "Saturn 4 Ultra 16K" }, { "ES4U", "Saturn 4 Ultra" }, { "ES4", "Saturn 4" },
+    { "ES3U", "Saturn 3 Ultra" }, { "ES3", "Saturn 3" }, { "ES", "Saturn" },
+    { "EM5U", "Mars 5 Ultra" }, { "EM5", "Mars 5" }, { "EM4U", "Mars 4 Ultra" }, { "EM", "Mars" },
+    { "EJ", "Jupiter" }, { "EN4", "Neptune 4" }, { "EN4P", "Neptune 4 Pro" }, { "EN4PL", "Neptune 4 Plus" },
+    { "EN4M", "Neptune 4 Max" }, { "EOS", "OrangeStorm Giga" }, { "E", "" },
   };
   if (!code || !code[0]) return "";
   for (auto& m : MAP)
@@ -298,7 +309,8 @@ const char* modelName(const char* code) {
 
 // "Benchy.gcode.3mf" -> "Benchy"
 void cleanModelName(const char* in, char* out, size_t n) {
-  static const char* const EXT[] = { "stl", "3mf", "gcode", "step", "stp", "obj", "amf", "ply" };
+  static const char* const EXT[] = { "stl", "3mf", "gcode", "step", "stp", "obj", "amf", "ply",
+                                     "ctb", "goo", "prz", "cbddlp", "jxs" };   // resin slicer files
   strlcpy(out, in, n);
   bool cut = true;
   while (cut) {

@@ -712,7 +712,8 @@ static void thumbTask(void*) {
         strlcpy(cacheSave, cpath, sizeof(cacheSave));
         got = brand == BRAND_CREALITY ? fetchCrealityThumb(i, pc, gf)
             : brand == BRAND_PRUSA    ? fetchPrusaThumb(i, pc, gf)
-            : brand == BRAND_SNAPMAKER ? fetchMoonrakerThumb(i, pc, gf)
+            : uses_moonraker(brand, pc.model) ? fetchMoonrakerThumb(i, pc, gf)
+            : brand == BRAND_ELEGOO   ? false   // SDCP: no preview images yet
                                       : fetchThumb(i, pc, gf, st);
         cacheSave[0] = 0;
       }
@@ -737,43 +738,9 @@ void thumb_start() {
 }
 
 // ---------------------------------------------------------------------
-//  Demo mode: a shaded cube in the filament color as "model preview"
+//  Test mode: preview image from a PNG in flash (plate image of a real print, demo_thumbs.h)
 // ---------------------------------------------------------------------
-static bool inQuad(float x, float y, const float* q) {   // convex quad, 4 points (x,y)
-  bool pos = false, neg = false;
-  for (int i = 0; i < 4; i++) {
-    float x1 = q[i * 2], y1 = q[i * 2 + 1], x2 = q[((i + 1) % 4) * 2], y2 = q[((i + 1) % 4) * 2 + 1];
-    float c = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
-    if (c > 0) pos = true;
-    if (c < 0) neg = true;
-  }
-  return !(pos && neg);
-}
-
-void thumb_demo(uint8_t slot, uint32_t rgb) {
-  const int S = 256;
-  uint8_t* img = (uint8_t*)heap_caps_calloc(S * S, 4, MALLOC_CAP_SPIRAM);
-  if (!img) return;
-  const float top[8]   = { 128, 30, 222, 84, 128, 138, 34, 84 };
-  const float left[8]  = { 34, 84, 128, 138, 128, 238, 34, 184 };
-  const float right[8] = { 128, 138, 222, 84, 222, 184, 128, 238 };
-  int r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
-  for (int y = 0; y < S; y++)
-    for (int x = 0; x < S; x++) {
-      float f;
-      if (inQuad(x + 0.5f, y + 0.5f, top)) f = 1.35f;
-      else if (inQuad(x + 0.5f, y + 0.5f, left)) f = 1.0f;
-      else if (inQuad(x + 0.5f, y + 0.5f, right)) f = 0.65f;
-      else continue;
-      uint8_t* p = img + (y * S + x) * 4;
-      p[0] = min(255, (int)(r * f + (f > 1 ? 30 : 0)));
-      p[1] = min(255, (int)(g * f + (f > 1 ? 30 : 0)));
-      p[2] = min(255, (int)(b * f + (f > 1 ? 30 : 0)));
-      p[3] = 255;
-    }
-  uint8_t* s = scaleTo(img, S, S, THUMB_S);
-  uint8_t* m = scaleTo(img, S, S, THUMB_F);
-  uint8_t* l = scaleTo(img, S, S, THUMB_L);
-  free(img);
-  if (s && m && l) deliver(slot, s, m, l);
+void thumb_demo(uint8_t slot, const uint8_t* png, size_t len) {
+  cacheSave[0] = 0;
+  decodeDeliver(slot, png, len);
 }

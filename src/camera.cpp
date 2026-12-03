@@ -223,9 +223,11 @@ static void camTask(void*) {
   UNLOCK();
   camMsg[0] = 0;
   uint32_t t0 = millis();
-  bool ok = !g_demo && WiFi.status() == WL_CONNECTED &&
+  bool elegooSdcp = brand == BRAND_ELEGOO && !uses_moonraker(brand, pc.model);
+  if (elegooSdcp) strlcpy(camMsg, "Camera of Elegoo printers: not supported yet", sizeof(camMsg));
+  bool ok = !g_demo && WiFi.status() == WL_CONNECTED && !elegooSdcp &&
             (brand == BRAND_BAMBU       ? fetchFrame(pc)
-             : brand == BRAND_SNAPMAKER ? fetchMoonrakerSnapshot(pc, reqSlot, secret)
+             : uses_moonraker(brand, pc.model) ? fetchMoonrakerSnapshot(pc, reqSlot, secret)
                                         : fetchHttpSnapshot(pc, brand, secret));
   if (g_demo) strlcpy(camMsg, "Not available in test mode", sizeof(camMsg));
   Serial.printf("[%s] camera snapshot %s in %lu ms %s\n", pc.name, ok ? "ok" : "failed", (unsigned long)(millis() - t0), camMsg);

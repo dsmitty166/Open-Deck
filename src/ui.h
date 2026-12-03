@@ -81,6 +81,7 @@ void ui_dismiss(uint8_t slot);                     // dismiss "Finished"/"Failed
 // effective visual state of a printer
 JobState  ui_job(uint8_t slot);
 bool      ui_online(uint8_t slot);
+bool      ui_resin(uint8_t slot);                  // resin printer (Elegoo Saturn / Mars)
 lv_color_t ui_state_color(uint8_t slot);
 const char* ui_state_text(uint8_t slot);
 const char* ui_wifi_icon(uint8_t slot);                    // signal bars / not connected
@@ -146,6 +147,7 @@ void page_history_build(lv_obj_t* parent);
 void page_settings_build(lv_obj_t* parent);
 void settings_name_edit();           // dashboard name sheet
 void history_store(const HistoryEvent& e);
+int  history_remove_printer(const char* printer);   // removes all entries of one printer
 
 // ---- screensaver (saver.cpp) ----
 void saver_build();
@@ -154,6 +156,7 @@ void saver_hide();
 void saver_update();
 bool saver_active();
 bool saver_is_preview();
+bool saver_screen_off();             // showing as "screen off" (backlight off until touched)
 void saver_preview();                // show now; stays until touched (ignores running prints)
 
 bool ui_night_now();                 // night mode time window active

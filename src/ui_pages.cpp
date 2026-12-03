@@ -203,6 +203,34 @@ void history_store(const HistoryEvent& e) {
   }
 }
 
+// removes all entries of one printer (serial command "histdel <printer name>", for tests);
+// returns the number of removed entries
+int history_remove_printer(const char* printer) {
+  File in = FFat.open(HIST_FILE, FILE_READ);
+  if (!in) return 0;
+  size_t n = in.size() / sizeof(HistRec);
+  HistRec* all = (HistRec*)malloc(n * sizeof(HistRec) + 1);
+  if (!all) { in.close(); return 0; }
+  in.read((uint8_t*)all, n * sizeof(HistRec));
+  in.close();
+  size_t k = 0;
+  int removed = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (!strcmp(all[i].printer, printer)) {
+      if (all[i].hasThumb) { char p[24]; thumbPath(all[i].end, p, sizeof(p)); FFat.remove(p); }
+      removed++;
+    } else {
+      all[k++] = all[i];
+    }
+  }
+  if (removed) {
+    File out = FFat.open(HIST_FILE, FILE_WRITE);
+    if (out) { out.write((const uint8_t*)all, k * sizeof(HistRec)); out.close(); }
+  }
+  free(all);
+  return removed;
+}
+
 static lv_image_dsc_t histImg[20];
 
 static void clearHistory(void*) {
@@ -447,6 +475,10 @@ static void saverChanged(lv_event_t* e) {
   g_set.saverMin = SAVER_MIN[lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e))];
   storage_save_settings();
 }
+static void saverOffChanged(lv_event_t* e) {
+  g_set.saverOff = lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e)) ? 1 : 0;
+  storage_save_settings();
+}
 static void restartCb(lv_event_t*) { ESP.restart(); }
 
 static const uint8_t BRIGHT[] = { 100, 85, 70, 55, 40 };
@@ -625,7 +657,7 @@ void page_settings_build(lv_obj_t* parent) {
   lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
   lv_obj_add_event_cb(btn, nameEdit, LV_EVENT_CLICKED, nullptr);
   r = row(s, 44);
-  l = ui_label(r, F14, C_DIM, "Clock screensaver when no print is running");
+  l = ui_label(r, F14, C_DIM, "Screensaver when no print is running");
   lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
   int sel = 0;
   for (int i = 0; i < 6; i++) if (SAVER_MIN[i] == g_set.saverMin) sel = i;
@@ -635,6 +667,12 @@ void page_settings_build(lv_obj_t* parent) {
   lv_obj_t* pv = ui_button(r, ICO_VISIBILITY " Preview", C_TEXT, false);
   lv_obj_align(pv, LV_ALIGN_RIGHT_MID, -270, 0);
   lv_obj_add_event_cb(pv, [](lv_event_t*) { saver_preview(); }, LV_EVENT_CLICKED, nullptr);
+  r = row(s, 44);
+  l = ui_label(r, F14, C_DIM, "Screensaver shows");
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  dd = dropdown(r, "Clock and printers\nNothing - screen off (tap to wake)", g_set.saverOff ? 1 : 0, 340);
+  lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_add_event_cb(dd, saverOffChanged, LV_EVENT_VALUE_CHANGED, nullptr);
   r = row(s, 44);
   l = ui_label(r, F14, C_DIM, "Time zone");
   lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);

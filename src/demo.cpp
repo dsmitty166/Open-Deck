@@ -1,19 +1,19 @@
 // Test mode (Settings > Test mode): 8 made-up printers, one of every model family,
 // that step through all states every few seconds. No WiFi, nothing is saved.
+// Preview image and AMS colors come from demo_thumbs.h (a grey Benchy; for documentation
+// screenshots it can hold plate images of real prints with their filament colors).
 #include "model.h"
+#include "demo_thumbs.h"
 
 #include <sys/time.h>
 
-void thumb_demo(uint8_t slot, uint32_t rgb);
+void thumb_demo(uint8_t slot, const uint8_t* png, size_t len);
 
-struct DemoPrinter { const char* name; const char* code; uint32_t color; const char* job; };
+struct DemoPrinter { const char* name; const char* code; };
 static const DemoPrinter P[8] = {
-  { "X1 Carbon", "BL-P001", 0x2E7D32, "Baby Dragon" },  { "P1S",     "C12", 0xF4B400, "Spool Holder" },
-  { "P1P",       "C11",     0x1E88E5, "Caliper" },      { "A1",      "N2S", 0xE53935, "Benchy" },
-  { "A1 mini",   "N1",      0x8E24AA, "Cable Clip" },   { "H2D",     "O1D", 0xFB8C00, "Gear Box" },
-  { "H2S",       "O1S",     0x00ACC1, "Phone Stand" },  { "H3C",     "N10", 0x6D4C41, "Planter" },
+  { "X1 Carbon", "BL-P001" }, { "P1S", "C12" }, { "P1P", "C11" }, { "A1",  "N2S" },
+  { "A1 mini",   "N1" },      { "H2D", "O1D" }, { "H2S", "O1S" }, { "H3C", "N10" },
 };
-static const uint32_t TRAY_COLORS[4] = { 0xF2F2F2, 0x222222, 0xE53935, 0x1E88E5 };
 enum Phase { PH_RUNNING, PH_PREPARE, PH_PAUSE, PH_FINISH, PH_FAILED, PH_IDLE, PH_OFFLINE, PH_AUTH, PH_COUNT };
 static uint8_t step = 0;
 
@@ -41,15 +41,14 @@ void demo_setup() {
   strlcpy(g_set.ssid, "demo", sizeof(g_set.ssid));   // no WiFi setup screen
   g_set.saverMin = 0;
   g_set.finishKeepMin = 0;
-  for (uint8_t i = 0; i < 8; i++) thumb_demo(i, P[i].color);
 }
 
 static void fill(PrinterState& s, uint8_t i, Phase ph) {
   s = PrinterState();
   s.conn = ph == PH_OFFLINE ? CONN_OFFLINE : (ph == PH_AUTH ? CONN_AUTH : CONN_ONLINE);
   s.hasData = s.conn == CONN_ONLINE;
-  strlcpy(s.model, P[i].job, sizeof(s.model));
-  strlcpy(s.subtask, P[i].job, sizeof(s.subtask));
+  strlcpy(s.model, DEMO_THUMBS[i].job, sizeof(s.model));
+  strlcpy(s.subtask, DEMO_THUMBS[i].job, sizeof(s.subtask));
   s.wifiDbm = -50 - i * 5;
   s.nozzle = 220; s.nozzleTarget = 220; s.bed = 60; s.bedTarget = 60; s.chamber = 34;
   s.fanPart = 100; s.fanAux = 40; s.fanChamber = 20;
@@ -58,7 +57,7 @@ static void fill(PrinterState& s, uint8_t i, Phase ph) {
   for (uint8_t k = 0; k < 4; k++) {
     Tray& t = s.trays[s.trayCount++];
     memset(&t, 0, sizeof(t));
-    t.ams = 0; t.slot = k; t.present = true; t.color = k == 0 ? P[i].color : TRAY_COLORS[k];
+    t.ams = 0; t.slot = k; t.present = true; t.color = DEMO_THUMBS[i].colors[k];
     strlcpy(t.type, k == 1 ? "PETG" : "PLA", sizeof(t.type));
     t.remain = 90 - k * 20;
   }
@@ -81,6 +80,11 @@ static void fill(PrinterState& s, uint8_t i, Phase ph) {
 
 // every few seconds each printer moves on to the next state
 void demo_tick() {
+  static bool thumbs = false;   // decoded here: the PNG decoder needs LVGL (set up after demo_setup)
+  if (!thumbs) {
+    thumbs = true;
+    for (uint8_t i = 0; i < 8; i++) thumb_demo(i, DEMO_THUMBS[i].png, DEMO_THUMBS[i].len);
+  }
   LOCK();
   for (uint8_t i = 0; i < 8; i++) {
     uint32_t v = g_state[i].version;

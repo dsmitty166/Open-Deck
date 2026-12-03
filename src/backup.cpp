@@ -31,6 +31,7 @@ bool backup_write() {
   s["nfrom"] = g_set.nightFrom;
   s["nto"] = g_set.nightTo;
   s["sbg"] = g_set.saverBg;
+  s["soff"] = g_set.saverOff;
   JsonArray order = doc["order"].to<JsonArray>();
   JsonArray arr = doc["printers"].to<JsonArray>();
   LOCK();
@@ -134,6 +135,7 @@ bool backup_restore() {
   g_set.nightMode = s["nmode"] | g_set.nightMode;
   g_set.nightFrom = s["nfrom"] | g_set.nightFrom;
   g_set.nightTo = s["nto"] | g_set.nightTo;
+  g_set.saverOff = s["soff"] | g_set.saverOff;
   storage_save_wifi();
   storage_save_settings();
   // printers: exactly the ones of the backup

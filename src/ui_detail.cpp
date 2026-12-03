@@ -107,10 +107,14 @@ static void sendCreality(uint8_t s, const char* key, int value) {
   net_command(s, j);
 }
 
+static bool moonraker(uint8_t s) { return uses_moonraker(printer_brand(s), g_snapCfg[s].model); }
+static bool sdcp(uint8_t s) { return printer_brand(s) == BRAND_ELEGOO && !moonraker(s); }
+
 void cmd_pause_resume(uint8_t s) {
   bool paused = ui_job(s) == ST_PAUSE;
   if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, paused ? "resume" : "pause");
-  else if (printer_brand(s) == BRAND_SNAPMAKER) moonraker_command(s, paused ? "resume" : "pause");
+  else if (moonraker(s)) moonraker_command(s, paused ? "resume" : "pause");
+  else if (sdcp(s)) elegoo_command(s, paused ? "resume" : "pause");
   else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "pause", paused ? 0 : 1);
   else sendPrint(s, paused ? "resume" : "pause", "");
   ui_toast(paused ? "Resume sent" : "Pause sent");
@@ -119,7 +123,8 @@ void cmd_pause_resume(uint8_t s) {
 static void stopConfirmed(void* u) {
   uint8_t s = (uint8_t)(intptr_t)u;
   if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, "stop");
-  else if (printer_brand(s) == BRAND_SNAPMAKER) moonraker_command(s, "stop");
+  else if (moonraker(s)) moonraker_command(s, "stop");
+  else if (sdcp(s)) elegoo_command(s, "stop");
   else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "stop", 1);
   else sendPrint(s, "stop", "");
   ui_toast("Stop sent");
@@ -135,6 +140,11 @@ void cmd_light(uint8_t s) {
   bool on = g_snap[s].light != 1;
   if (printer_brand(s) == BRAND_CREALITY) {
     sendCreality(s, "lightSw", on ? 1 : 0);
+    ui_toast(on ? "Light on" : "Light off");
+    return;
+  }
+  if (sdcp(s)) {
+    elegoo_command(s, on ? "light 1" : "light 0");
     ui_toast(on ? "Light on" : "Light off");
     return;
   }
@@ -154,10 +164,12 @@ void cmd_speed(uint8_t s, int level) {
     ui_toast("Speed changed");
     return;
   }
-  if (printer_brand(s) == BRAND_SNAPMAKER) {   // Klipper: M220 S<percent>
+  if (moonraker(s) || sdcp(s)) {   // Klipper: M220 S<percent>; Elegoo: PrintSpeedPct
     char c[16];
-    snprintf(c, sizeof(c), "speed %d", PCT[constrain(level, 1, 4) - 1]);
-    moonraker_command(s, c);
+    static const int EL_PCT[4] = { 50, 100, 130, 160 };   // the Centauri Carbon's own modes
+    snprintf(c, sizeof(c), "speed %d", (sdcp(s) ? EL_PCT : PCT)[constrain(level, 1, 4) - 1]);
+    if (moonraker(s)) moonraker_command(s, c);
+    else elegoo_command(s, c);
     ui_toast("Speed changed");
     return;
   }
@@ -294,8 +306,13 @@ void detail_open(uint8_t s) {
   lv_obj_add_event_cb(bLight, lightCb, LV_EVENT_CLICKED, nullptr);
 
   lv_obj_t* vp = ui_panel(det, 324, 84, 100, 340);
-  vNoz = valueBlock(vp, 14, nullptr, icon_art(ART_NOZZLE, 28, C_DIM));
-  vBed = valueBlock(vp, 92, nullptr, icon_art(ART_BED, 28, C_DIM));
+  if (ui_resin(s)) {   // resin printer: UV LED, vat (resin tank), box
+    vNoz = valueBlock(vp, 14, nullptr, icon_art(ART_UV, 28, C_DIM));
+    vBed = valueBlock(vp, 92, ICO_WATER);
+  } else {
+    vNoz = valueBlock(vp, 14, nullptr, icon_art(ART_NOZZLE, 28, C_DIM));
+    vBed = valueBlock(vp, 92, nullptr, icon_art(ART_BED, 28, C_DIM));
+  }
   vCham = valueBlock(vp, 170, ICO_THERMO);
   // filament colors, 3 per row; tap -> Filament page of this printer
   vSqBox = ui_box(vp, 6, 236, 88, 96);
@@ -448,17 +465,25 @@ void detail_update(uint8_t s) {
   setEnabled(bPause, canPause);
   setEnabled(bStop, canPause);
   bool prusa = printer_brand(s) == BRAND_PRUSA;   // PrusaLink has no light or speed command
-  bool noLight = prusa || printer_brand(s) == BRAND_SNAPMAKER;   // Klipper: no standard light command
+  bool resin = ui_resin(s);                         // resin printers: no light, no speed steps
+  bool noLight = prusa || moonraker(s) || resin;    // Klipper: no standard light command
   setEnabled(bLight, on && !noLight);
   ui_set_text(bLightIco, st.light == 1 ? ICO_LIGHT : ICO_LIGHT_OFF);
   lv_obj_set_style_text_color(bLightIco, st.light == 1 ? C_GREEN : C_TEXT, 0);
 
   ui_set_text(vWifi, ui_wifi_icon(s));
   lv_obj_set_style_text_color(vWifi, ui_wifi_color(s), 0);
-  tempText(on ? st.nozzle : NAN, st.nozzleTarget, b, sizeof(b));
-  ui_set_text(vNoz, b);
-  tempText(on ? st.bed : NAN, st.bedTarget, b, sizeof(b));
-  ui_set_text(vBed, b);
+  if (resin) {
+    ui_fmt_temp(on ? st.uvLed : NAN, b, sizeof(b));
+    ui_set_text(vNoz, b);
+    ui_fmt_temp(on ? st.vat : NAN, b, sizeof(b));
+    ui_set_text(vBed, b);
+  } else {
+    tempText(on ? st.nozzle : NAN, st.nozzleTarget, b, sizeof(b));
+    ui_set_text(vNoz, b);
+    tempText(on ? st.bed : NAN, st.bedTarget, b, sizeof(b));
+    ui_set_text(vBed, b);
+  }
   ui_fmt_temp(on && st.chamber > 0 ? st.chamber : NAN, b, sizeof(b));
   ui_set_text(vCham, b);
 
@@ -489,7 +514,7 @@ void detail_update(uint8_t s) {
   for (int i = 0; i < 4; i++) {
     bool act = st.speedLevel == i + 1;
     lv_obj_set_style_bg_color(spBtn[i], act ? C_GREEN : C_PANEL2, 0);
-    setEnabled(spBtn[i], on && job && !prusa);
+    setEnabled(spBtn[i], on && job && !prusa && !resin);
   }
   int8_t fv[3] = { st.fanPart, st.fanAux, st.fanChamber };
   for (int i = 0; i < 3; i++) {
@@ -512,7 +537,7 @@ void detail_update(uint8_t s) {
     }
   } else if (on && st.printError) {
     if (printer_brand(s) == BRAND_BAMBU) snprintf(b, sizeof(b), ICO_WARNING " Print error %08X", (unsigned)st.printError);
-    else if (printer_brand(s) == BRAND_SNAPMAKER) snprintf(b, sizeof(b), ICO_WARNING " Klipper is not ready - see the printer screen");
+    else if (moonraker(s)) snprintf(b, sizeof(b), ICO_WARNING " Klipper is not ready - see the printer screen");
     else snprintf(b, sizeof(b), ICO_WARNING " Error %lu on the printer - see its screen", (unsigned long)st.printError);
   }
   ui_set_text(rMsg, b);

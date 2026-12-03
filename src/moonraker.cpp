@@ -1,4 +1,4 @@
-// Snapmaker U1 (and other Klipper printers) over Moonraker, the printer's local web API
+// Snapmaker U1 (and other Klipper printers, incl. Elegoo Neptune 4) over Moonraker, the printer's local web API
 // (BETA: written from the Moonraker documentation, not tested on a real U1 yet).
 // The U1 runs Klipper with Snapmaker's fork of Moonraker. Stock firmware trusts clients on
 // the home network, so no login is needed; if Moonraker asks for one ([authorization]), an
@@ -26,6 +26,7 @@ struct MrConn {
   char     query[420] = "";      // objects to ask for (from /printer/objects/list)
   char     file[128] = "";       // file whose metadata was read
   long     estimate = -1;        // slicer estimate of the whole print, s
+  uint32_t jobStart = 0;         // start of the current job (Moonraker job history), epoch
   bool     infoRead = false;
   JobState lastJob = ST_UNKNOWN;
 };
@@ -177,11 +178,21 @@ static void poll(uint8_t i, const PrinterConfig& pc, const char* secret) {
 
   char thumb[128] = "";
   bool newFile = file[0] && strcmp(file, c.file);
-  if (newFile) readMetadata(i, pc, secret, file, thumb, sizeof(thumb));
+  if (newFile) {
+    readMetadata(i, pc, secret, file, thumb, sizeof(thumb));
+    // exact start time of the job: the same value after a restart of the display
+    c.jobStart = 0;
+    JsonDocument h;
+    if (request(i, pc, secret, "GET", "/server/history/list?limit=1&order=desc", &h) == 200) {
+      JsonObjectConst j = h["result"]["jobs"][0];
+      const char* hf = j["filename"] | "";
+      if (!strcmp(hf, file) && j["start_time"].is<float>()) c.jobStart = (uint32_t)j["start_time"].as<double>();
+    }
+  }
   if (!file[0]) c.file[0] = 0;
 
   char model[16] = "";
-  if (!c.infoRead) {
+  if (!c.infoRead && g_slots[i].brand == BRAND_SNAPMAKER) {   // Elegoo keeps its own model code
     JsonDocument inf;
     if (request(i, pc, secret, "GET", "/printer/info", &inf) == 200) {
       const char* h = inf["result"]["hostname"] | "";
@@ -230,8 +241,17 @@ static void poll(uint8_t i, const PrinterConfig& pc, const char* secret) {
     s.remainingMin = rem >= 0 ? (int16_t)((rem + 59) / 60) : -1;
     s.layer = ps["info"]["current_layer"] | -1;
     s.totalLayers = ps["info"]["total_layer"] | -1;
+    // start time once per job: computed again on every poll it would change the job key of
+    // a finished print (total_duration stops, the clock goes on) and the dismissed
+    // "Finished" would come back
     time_t now = time(nullptr);
-    if (totalSecs > 0 && now > 1700000000) s.startTime = (uint32_t)(now - (time_t)totalSecs);
+    bool started = jobActive(js) && !jobActive(c.lastJob) && c.lastJob != ST_UNKNOWN;   // print (re)started
+    if (newFile || started || !s.startTime) {
+      if (c.jobStart && !started) s.startTime = c.jobStart;
+      else if (totalSecs > 0 && now > 1700000000) s.startTime = (uint32_t)(now - (time_t)totalSecs);
+    }
+  } else {
+    c.jobStart = 0;
   }
   if (newFile) {
     const char* base = strrchr(file, '/');
@@ -302,7 +322,7 @@ static void mrTask(void*) {
       UNLOCK();
       MrConn& c = mr[i];
       if (gen != c.gen) { c = MrConn(); c.gen = gen; }   // added / changed: start fresh
-      if (!used || brand != BRAND_SNAPMAKER) continue;
+      if (!used || !uses_moonraker(brand, pc.model)) continue;   // Klipper, Elegoo Neptune 4
       if (millis() - c.lastPoll < c.retryMs) continue;
       c.lastPoll = millis();
       if (g_state[i].conn == CONN_NONE) setConn(i, CONN_CONNECTING);

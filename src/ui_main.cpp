@@ -42,6 +42,10 @@ static uint32_t jobKey(uint8_t s) {
 
 bool ui_finished_visible(uint8_t s) { return g_ack[s] != jobKey(s); }
 
+bool ui_resin(uint8_t s) {
+  return g_snap[s].resin || (printer_brand(s) == BRAND_ELEGOO && elegoo_is_resin(g_snapCfg[s].model));
+}
+
 void ui_dismiss(uint8_t s) {
   g_ack[s] = jobKey(s);
   storage_save_ack(s);
@@ -292,6 +296,7 @@ static void brightnessTick() {
   if (lv_obj_get_style_bg_opa(dimLayer, 0) != opa) lv_obj_set_style_bg_opa(dimLayer, opa, 0);
   // night: screen off unless touched in the last 30 s
   bool want = !(night && g_set.nightMode == 2 && lv_display_get_inactive_time(nullptr) > 30000);
+  if (saver_screen_off()) want = false;   // screensaver "screen off": dark until touched
   if (want != board_backlight_on()) {
     board_backlight(want);
     Serial.printf("[night] screen %s\n", want ? "on" : "off");

@@ -19,6 +19,12 @@ uint8_t printer_pic_auto(const char* code, uint8_t brand) {
     return PIC_CR_K1;
   }
   if (brand == BRAND_SNAPMAKER) return !strcmp(code, "U1") ? PIC_SM_U1 : PIC_KLIPPER;
+  if (brand == BRAND_ELEGOO) {   // codes from elegoo_model_code(): ECC, ES4U, EM5U, EN4 ...
+    if (!strncmp(code, "ES", 2) || !strncmp(code, "EJ", 2)) return PIC_EL_SATURN;
+    if (!strncmp(code, "EM", 2)) return PIC_EL_MARS;
+    if (!strncmp(code, "EN", 2) || !strcmp(code, "EOS")) return PIC_EL_NEPTUNE;
+    return PIC_EL_CC;
+  }
   if (brand == BRAND_PRUSA) {
     if (strcasestr(code, "mini")) return PIC_PR_MINI;
     if (strcasestr(code, "xl")) return PIC_PR_XL;
@@ -40,7 +46,8 @@ const char* printer_pic_name(uint8_t pic) {
     "K1 / K1C", "K1 Max", "K2", "Ender-3 V3", "Hi", "SparkX i7",
     "MK4 / MK3", "MINI", "XL", "Core One",
     "Open Deck", "Smiley",
-    "U1", "Klipper" };
+    "U1", "Klipper",
+    "Centauri", "Neptune 4", "Saturn", "Mars" };
   return pic < PIC_COUNT ? N[pic] : "";
 }
 
@@ -49,6 +56,7 @@ int printer_pic_brand(uint8_t pic) {
   if (pic >= PIC_CR_K1 && pic <= PIC_CR_SPARKX) return BRAND_CREALITY;
   if (pic >= PIC_PR_MK4 && pic <= PIC_PR_COREONE) return BRAND_PRUSA;
   if (pic == PIC_SM_U1 || pic == PIC_KLIPPER) return BRAND_SNAPMAKER;
+  if (pic >= PIC_EL_CC && pic <= PIC_EL_MARS) return BRAND_ELEGOO;
   return -1;
 }
 
@@ -376,6 +384,60 @@ static void drawKlipper(Painter& p) {
 }
 
 // ---------------------------------------------------------------------
+//  Elegoo
+// ---------------------------------------------------------------------
+static const uint32_t EL_SCR = 0x3D8BFD;   // screens
+static const uint32_t AMBER  = 0xF2A93B;   // UV cover of the resin printers
+
+// Centauri Carbon: black closed CoreXY box, glass door with a slim handle, glass lid,
+// screen in the front skirt on the right
+static void drawElCc(Painter& p) {
+  p.rect(10, 8, 90, 92, 0x1E2023, 5, 1.6f, EDGE);                         // housing
+  p.rect(15, 11.5f, 85, 16, GLASS, 1.5f, 1, GEDGE);                       // glass lid
+  p.rect(15, 19, 85, 78, GLASS, 3, 1.2f, GEDGE);                          // glass door
+  p.rect(18, 45, 20, 60, EDGE, 1);                                        // handle (left)
+  p.line(22, 30, 78, 30, GEDGE, 1.2f);                                    // gantry
+  p.head(52, 30, 12);
+  p.rect(26, 64, 74, 67, PART, 1);                                        // bed
+  p.rect(64, 82, 84, 88.5f, EL_SCR, 1.2f);                                // screen
+  p.rect(16, 84, 50, 86, GEDGE, 1);                                       // front edge detail
+  p.rect(13, 92, 21, 95, EDGE, 1);                                        // feet
+  p.rect(79, 92, 87, 95, EDGE, 1);
+}
+
+// Neptune 4 (Pro / Plus / Max): bed slinger, two uprights, big toolhead, screen on the
+// right front of the base
+static void drawElNeptune(Painter& p) {
+  p.rect(6, 80, 94, 92, FRAME, 3, 1.6f, EDGE);                            // base
+  p.rect(13, 10, 19, 81, FRAME, 1.5f, 1.4f, EDGE);                        // uprights
+  p.rect(81, 10, 87, 81, FRAME, 1.5f, 1.4f, EDGE);
+  p.rect(13, 8, 87, 14, FRAME, 1.5f, 1.4f, EDGE);                         // top bar
+  p.line(19, 40, 81, 40, PART, 1.8f);                                     // x gantry
+  p.rect(37, 31, 55, 47, 0x2A2D31, 3, 1.2f, EDGE);                        // big toolhead with fan
+  p.rect(43, 36, 49, 42, GEDGE, 3);
+  p.rect(44.4f, 47, 47.6f, 50.5f, PART);
+  p.rect(16, 72, 84, 76, PART, 1);                                        // bed
+  p.rect(70, 83, 90, 90, EL_SCR, 1.2f);                                   // screen
+  p.line(50, 8, 50, 4, EDGE, 1.4f);                                       // spool holder
+  p.rect(42, 1, 58, 4, EDGE, 2);
+}
+
+// resin printer: base with the screen, tinted UV cover with the z column and build plate
+// inside, vat at the bottom. Saturn (big) and Mars (smaller)
+static void drawElResin(Painter& p, bool big) {
+  float x1 = big ? 14 : 22, x2 = big ? 86 : 78, top = big ? 8 : 20;
+  p.rect(x1 - 4, 72, x2 + 4, 92, 0x26292D, 3, 1.6f, EDGE);                // base
+  p.rect((x1 + x2) / 2 - 10, 80, (x1 + x2) / 2 + 10, 87, EL_SCR, 1.2f);   // screen
+  p.rect(x1, top, x2, 72, AMBER, 4, 1.4f, 0xC98418, LV_OPA_50);           // UV cover (see-through)
+  float cx = (x1 + x2) / 2;
+  p.rect(cx + 8, top + 6, cx + 13, 70, 0x3A3D41, 1, 1, GEDGE);            // z column at the back
+  p.rect(cx - 16, top + 24, cx + 10, top + 28, PART, 1);                  // arm + build plate
+  p.rect(cx - 14, top + 28, cx + 4, top + 31, EDGE, 0.8f);
+  p.rect(x1 + 6, 63, x2 - 6, 71, 0x1C1F22, 1.5f, 1.2f, GEDGE);            // vat
+  p.rect(x1 + 9, 66, x2 - 9, 69, AMBER, 1, 0, 0, LV_OPA_70);              // resin
+}
+
+// ---------------------------------------------------------------------
 //  Fun
 // ---------------------------------------------------------------------
 // the Open Deck logo (as on the web installer): screen with two cards on a stand
@@ -448,6 +510,10 @@ const lv_image_dsc_t* printer_pic(uint8_t pic, const char* modelCode, int size, 
     case PIC_SMILE:       drawSmile(p); break;
     case PIC_SM_U1:       drawSmU1(p); break;
     case PIC_KLIPPER:     drawKlipper(p); break;
+    case PIC_EL_CC:       drawElCc(p); break;
+    case PIC_EL_NEPTUNE:  drawElNeptune(p); break;
+    case PIC_EL_SATURN:   drawElResin(p, true); break;
+    case PIC_EL_MARS:     drawElResin(p, false); break;
     default:         drawEnclosed(p, 12, 8, 88, 91, 0x2A2C2F, 14, false, 1); break;   // X1
   }
   lv_canvas_finish_layer(canvas, &layer);
@@ -485,8 +551,17 @@ static void drawBed(Painter& p, uint32_t c) {
   }
 }
 
+// UV LED (resin printers): an LED with rays going down
+static void drawUv(Painter& p, uint32_t c) {
+  p.rect(8, 3, 16, 11, c, 4, 1.8f, c, LV_OPA_TRANSP);             // LED dome (outline)
+  p.line(6.5f, 12, 17.5f, 12, c, 2.0f);                           // base
+  p.line(12, 15, 12, 21, c, 1.6f);                                // rays
+  p.line(8, 14.5f, 5, 20, c, 1.6f);
+  p.line(16, 14.5f, 19, 20, c, 1.6f);
+}
+
 struct IconCache { ArtIcon kind; int size; uint32_t col; lv_draw_buf_t* buf; lv_image_dsc_t dsc; };
-static IconCache icons[8];
+static IconCache icons[12];
 
 const lv_image_dsc_t* icon_art(ArtIcon kind, int size, lv_color_t color) {
   uint32_t c = lv_color_to_u32(color) & 0xFFFFFF;
@@ -508,6 +583,7 @@ const lv_image_dsc_t* icon_art(ArtIcon kind, int size, lv_color_t color) {
   Painter p{ &layer, size / 24.0f, TW(size) / 24.0f };
   p.k = 1.0f;
   if (kind == ART_NOZZLE) drawNozzle(p, c);
+  else if (kind == ART_UV) drawUv(p, c);
   else drawBed(p, c);
   lv_canvas_finish_layer(canvas, &layer);
   lv_obj_delete(canvas);

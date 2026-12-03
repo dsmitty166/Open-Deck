@@ -10,10 +10,14 @@
 //   saver         show the screensaver
 //   add / name    open the add-printer sheet / the dashboard name sheet
 //   edit N        open the printer form of slot N
-//   addprinter B IP NAME   add a printer without the form (B: 0 Bambu Lab, 1 Creality)
+//   addprinter B IP NAME   add a printer without the form (B: 0 Bambu Lab, 1 Creality, 2 Prusa,
+//                          3 Klipper, 4 Elegoo)
 //   remove N      remove printer slot N
+//   histdel NAME  remove the history entries of printer NAME (after tests)
+//   check IP      search one address for Creality / Prusa / Klipper / Elegoo printers
 //   theme N       look (0 Bambu Lab, 1 White, 2 Prusa, 3 Colorful), restarts
-//   set K V       bright 40-100, nmode 0-2, nfrom / nto hour, sbg file ("-" = standard, "*" = random)
+//   set K V       bright 40-100, nmode 0-2, nfrom / nto hour, sbg file ("-" = standard, "*" = random),
+//                 soff 0|1 (screensaver: clock / screen off)
 //   sdnew P / sdput P B64   write a file on the SD card (P like /backgrounds/x.jpg), in base64 pieces
 //   backup        write the SD backup now
 //   tap X Y [ms]  simulated finger press at X, Y (screen pixels, default 120 ms)
@@ -168,13 +172,14 @@ static void runCommand(char* cmd) {
     Serial.println("#OK restarting");
     delay(100);
     ESP.restart();
-  } else if (!strcmp(cmd, "set") && arg) {   // set bright|nmode|nfrom|nto|sbg <value>
+  } else if (!strcmp(cmd, "set") && arg) {   // set bright|nmode|nfrom|nto|sbg|soff <value>
     char key[12] = "", val[40] = "";
     sscanf(arg, "%11s %39[^\n]", key, val);
     if (!strcmp(key, "bright")) g_set.bright = atoi(val);
     else if (!strcmp(key, "nmode")) g_set.nightMode = atoi(val);
     else if (!strcmp(key, "nfrom")) g_set.nightFrom = atoi(val);
     else if (!strcmp(key, "nto")) g_set.nightTo = atoi(val);
+    else if (!strcmp(key, "soff")) g_set.saverOff = atoi(val) ? 1 : 0;
     else if (!strcmp(key, "sbg")) strlcpy(g_set.saverBg, strcmp(val, "-") ? val : "", sizeof(g_set.saverBg));
     else { Serial.println("#ERR unknown setting"); return; }
     storage_save_settings();
@@ -211,6 +216,8 @@ static void runCommand(char* cmd) {
   } else if (!strcmp(cmd, "remove") && slotOk) {
     printers_remove(n, "serial command");
     ui_rebuild_printers();
+  } else if (!strcmp(cmd, "histdel") && arg) {   // histdel <printer name>: remove its history entries
+    Serial.printf("history: %d entries of '%s' removed\n", history_remove_printer(arg), arg);
   }
   else if (!strcmp(cmd, "tap") && arg) {   // tap X Y [ms]
     int x = 0, y = 0, ms = 120;

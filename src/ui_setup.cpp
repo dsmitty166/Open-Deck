@@ -243,10 +243,11 @@ static void refreshAddList() {
     lv_obj_t* nm = ui_label(r, B16, C_TEXT, d->name[0] ? d->name : mn);
     lv_obj_set_pos(nm, 60, 10);
     char sub[96], bm[40];
-    if (d->brand == BRAND_SNAPMAKER) brandModelText(d->brand, d->model, bm, sizeof(bm));   // "Snapmaker U1" / "Klipper"
+    if (d->brand == BRAND_SNAPMAKER || d->brand == BRAND_ELEGOO)
+      brandModelText(d->brand, d->model, bm, sizeof(bm));   // "Snapmaker U1" / "Klipper" / "Elegoo Centauri Carbon"
     else snprintf(bm, sizeof(bm), "%s %s", brandName(d->brand), strcmp(mn, d->name) ? mn : "");
     snprintf(sub, sizeof(sub), "%s   \xC2\xB7   %s%s", bm, d->ip,
-             d->brand == BRAND_PRUSA || d->brand == BRAND_SNAPMAKER ? "   \xC2\xB7   beta" : "");
+             d->brand == BRAND_PRUSA || d->brand == BRAND_SNAPMAKER || d->brand == BRAND_ELEGOO ? "   \xC2\xB7   beta" : "");
     lv_obj_t* sl = ui_label(r, F12, C_DIM, sub);
     lv_obj_set_pos(sl, 60, 34);
     lv_obj_t* add = ui_button(r, ICO_ADD "  Add", C_GREEN, true);
@@ -254,7 +255,7 @@ static void refreshAddList() {
     lv_obj_remove_flag(add, LV_OBJ_FLAG_CLICKABLE);   // the whole row is the button
   }
   lv_label_set_text(addStatus, n ? ICO_WIFI_FIND "  Printers found on your network - tap one to add it"
-                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality, Prusa and Klipper printers...");
+                                 : ICO_WIFI_FIND "  Searching for Bambu Lab, Creality, Prusa, Klipper and Elegoo printers...");
 }
 
 void setup_add_printer_open() {
@@ -310,6 +311,9 @@ static const char* brandHint(uint8_t b) {
   if (b == BRAND_SNAPMAKER)
     return "BETA - Klipper printers with Moonraker (Snapmaker U1, Voron, RatRig, Sovol, ...): only the IP "
            "address is needed. API key only if Moonraker asks for a login.";
+  if (b == BRAND_ELEGOO)
+    return "BETA - Elegoo Centauri Carbon, Saturn 3 / 4 Ultra, Mars 5 (Ultra), Neptune 4: only the IP address "
+           "is needed. Not yet: Centauri Carbon 2, printers without WiFi.";
   return "Access code: printer screen > Settings > Network / WLAN. LAN Only mode is not needed.";
 }
 
@@ -370,7 +374,7 @@ static void showBrand() {
     lv_obj_set_style_bg_color(fBrandBtn[b], b == formBrand ? C_GREEN : C_PANEL2, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(fBrandBtn[b], 0), b == formBrand ? lv_color_white() : C_TEXT, 0);
   }
-  bool row2 = formBrand != BRAND_CREALITY;
+  bool row2 = formBrand != BRAND_CREALITY && formBrand != BRAND_ELEGOO;   // Creality / Elegoo: only the address
   bool snap = formBrand == BRAND_SNAPMAKER;   // Snapmaker: only the (optional) API key in the second row
   for (lv_obj_t* ta : { fSerial, fCode }) {
     lv_obj_t* cap = (lv_obj_t*)lv_obj_get_user_data(ta);
@@ -503,14 +507,15 @@ void setup_printer_form(int slot, const Discovered* d) {
   lv_obj_add_event_cb(formOv, formOvDeleted, LV_EVENT_DELETE, nullptr);
   lv_obj_t* b = ui_overlay_body(formOv);
   const int w = (SCREEN_W - 48 - 16) / 2;
-  // maker (fixed for a printer found by the network search)
-  lv_obj_t* mk = ui_label(b, F12, C_DIM, "MAKER");
+  // brand (fixed for a printer found by the network search)
+  lv_obj_t* mk = ui_label(b, F12, C_DIM, "BRAND");
   lv_obj_set_pos(mk, 24, 16);
   for (uint8_t i = 0; i < BRAND_COUNT; i++) {
-    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : i == BRAND_SNAPMAKER ? "Klipper / U1 (beta)" : brandName(i),
+    lv_obj_t* bt = ui_button(b, i == BRAND_PRUSA ? "Prusa (beta)" : i == BRAND_SNAPMAKER ? "Klipper (beta)"
+                                : i == BRAND_ELEGOO ? "Elegoo (beta)" : brandName(i),
                              C_TEXT, true);
-    lv_obj_set_pos(bt, 90 + i * 162, 6);
-    lv_obj_set_width(bt, 154);
+    lv_obj_set_pos(bt, 84 + i * 139, 6);
+    lv_obj_set_width(bt, 133);
     lv_obj_add_event_cb(bt, brandClick, LV_EVENT_CLICKED, (void*)(intptr_t)i);
     lv_obj_set_style_opa(bt, LV_OPA_40, LV_STATE_DISABLED);
     if (d && i != brand) lv_obj_add_state(bt, LV_STATE_DISABLED);

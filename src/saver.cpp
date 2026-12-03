@@ -228,6 +228,8 @@ static lv_obj_t *root = nullptr, *hh, *mm, *ss, *date, *dots[2], *pillRow;
 static lv_timer_t* animTimer = nullptr;
 static bool        active = false;
 static bool        preview = false;   // opened from the settings: stays until touched
+static bool        screenOff = false; // shown as "screen off" (backlight off, no clock)
+static lv_obj_t*   offCatch = nullptr;
 static uint32_t    lastPills = 0;
 static char        pillKey[256];
 
@@ -298,6 +300,14 @@ void saver_build() {
   pillRow = ui_box(root, 0, PILL_Y - 50 - (PILL_H + 8), SCREEN_W, PILL_H * 3 + 76);
   lv_obj_remove_flag(pillRow, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
+
+  // "screen off" mode: plain black, catches the waking tap
+  offCatch = ui_box(lv_layer_sys(), 0, 0, SCREEN_W, SCREEN_H);
+  lv_obj_add_flag(offCatch, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_bg_color(offCatch, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(offCatch, LV_OPA_COVER, 0);
+  lv_obj_add_event_cb(offCatch, onTap, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_flag(offCatch, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void layoutClock() {
@@ -427,6 +437,7 @@ static void animate(lv_timer_t*) {
 
 bool saver_active() { return active; }
 bool saver_is_preview() { return preview; }
+bool saver_screen_off() { return active && screenOff; }
 void saver_preview() {
   saver_show();
   preview = true;
@@ -435,6 +446,17 @@ void saver_preview() {
 void saver_show() {
   if (active) return;
   active = true;
+  if (g_set.saverOff) {
+    // "screen off": only a black layer that catches the waking tap (so it does not
+    // press a button underneath), backlight off. No clock or particles: nobody sees them.
+    screenOff = true;
+    lv_obj_remove_flag(offCatch, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(nullptr);
+    board_backlight(false);
+    Serial.println("[saver] screen off");
+    return;
+  }
+  screenOff = false;
   pillKey[0] = 0;
   updateClock();
   updatePills(true);
@@ -454,6 +476,15 @@ void saver_hide() {
   if (!active) return;
   active = false;
   preview = false;
+  if (screenOff) {
+    screenOff = false;
+    lv_obj_add_flag(offCatch, LV_OBJ_FLAG_HIDDEN);
+    lv_display_trigger_activity(nullptr);
+    lv_refr_now(nullptr);
+    board_backlight(true);
+    Serial.println("[saver] screen on");
+    return;
+  }
   photoFree();
   lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
   if (animTimer) lv_timer_pause(animTimer);
@@ -465,7 +496,7 @@ void saver_hide() {
 
 // called from ui_tick (every 200 ms)
 void saver_update() {
-  if (!active) return;
+  if (!active || screenOff) return;
   updateClock();
   if (millis() - lastPills > 2000) { lastPills = millis(); updatePills(false); }
 }

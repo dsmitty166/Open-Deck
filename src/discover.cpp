@@ -10,6 +10,7 @@
 // the second round on they answer at once.
 #include "model.h"
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <ArduinoJson.h>
 #include <lwip/sockets.h>
 #include <freertos/idf_additions.h>
@@ -215,6 +216,11 @@ static void checkMoonraker(const char* ip) {
     bool u1 = strcasestr(h, "snapmaker") || strcasestr(h, "u1");
     strlcpy(d.name, h[0] ? h : u1 ? "Snapmaker U1" : "Klipper", sizeof(d.name));
     strlcpy(d.model, u1 ? "U1" : "Klipper", sizeof(d.model));
+    if (strcasestr(h, "neptune") || strcasestr(h, "elegoo") || strcasestr(h, "orangestorm")) {   // Elegoo (Klipper)
+      d.brand = BRAND_ELEGOO;
+      elegoo_model_code(h, d.model, sizeof(d.model));
+      if (!elegoo_is_klipper(d.model)) strlcpy(d.model, "EN4", sizeof(d.model));
+    }
   } else if (st == 401 || st == 403) {   // login wanted: no host name to tell which printer it is
     strlcpy(d.name, "Klipper", sizeof(d.name));
     strlcpy(d.model, "Klipper", sizeof(d.model));
@@ -225,11 +231,56 @@ static void checkMoonraker(const char* ip) {
   for (uint8_t i = 0; i < g_discCount; i++)
     if (!strcmp(g_disc[i].ip, ip) && g_disc[i].brand == BRAND_CREALITY) { UNLOCK(); return; }
   UNLOCK();
-  d.brand = BRAND_SNAPMAKER;
+  if (d.brand != BRAND_ELEGOO) d.brand = BRAND_SNAPMAKER;
   strlcpy(d.ip, ip, sizeof(d.ip));
   d.seen = millis();
   addFound(d);
   Serial.printf("[search] Moonraker (%s, %s) at %s\n", d.name, d.model, ip);
+}
+
+// Elegoo (SDCP): "M99999" to UDP port 3000 (broadcast, or one address), every printer
+// answers with a JSON object: {"Id":..,"Data":{"Name":..,"MachineName":..,"MainboardIP":..,
+// "MainboardID":..,"ProtocolVersion":"V3.0.0",..}}
+static WiFiUDP sdcpUdp;
+static void checkSdcp(const char* ip) {
+  static bool up = false;
+  if (!up) { sdcpUdp.begin(32101); up = true; }
+  while (sdcpUdp.parsePacket() > 0) sdcpUdp.flush();
+  IPAddress to = ip ? IPAddress() : IPAddress(255, 255, 255, 255);
+  if (ip && !to.fromString(ip)) return;
+  sdcpUdp.beginPacket(to, 3000);
+  sdcpUdp.write((const uint8_t*)"M99999", 6);
+  sdcpUdp.endPacket();
+  uint32_t t0 = millis();
+  static char buf[1024];
+  while (millis() - t0 < 1500) {
+    int len = sdcpUdp.parsePacket();
+    if (len <= 0) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+    int r = sdcpUdp.read((uint8_t*)buf, sizeof(buf) - 1);
+    if (r <= 0) continue;
+    buf[r] = 0;
+    JsonDocument doc;
+    if (deserializeJson(doc, buf, r)) continue;
+    JsonObjectConst a = doc["Data"]["Attributes"].is<JsonObjectConst>() ? doc["Data"]["Attributes"].as<JsonObjectConst>()
+                                                                       : doc["Data"].as<JsonObjectConst>();
+    if (a.isNull() || a["MachineName"].isNull()) continue;
+    const char* proto = a["ProtocolVersion"] | "V3";
+    Discovered d = {};
+    d.brand = BRAND_ELEGOO;
+    String from = sdcpUdp.remoteIP().toString();
+    const char* mip = a["MainboardIP"] | "";
+    strlcpy(d.ip, mip[0] ? mip : from.c_str(), sizeof(d.ip));
+    elegoo_model_code(a["MachineName"] | "", d.model, sizeof(d.model));
+    strlcpy(d.name, a["Name"] | (a["MachineName"] | "Elegoo"), sizeof(d.name));
+    strlcpy(d.serial, a["MainboardID"] | "", sizeof(d.serial));
+    d.seen = millis();
+    if (!strncmp(proto, "V1", 2)) {   // old SDCP over MQTT: not supported yet
+      Serial.printf("[search] Elegoo %s at %s uses SDCP %s (MQTT) - not supported yet\n", d.name, d.ip, proto);
+      continue;
+    }
+    addFound(d);
+    Serial.printf("[search] Elegoo %s (%s) at %s\n", d.name, d.model, d.ip);
+  }
 }
 
 static void discoverTask(void*) {
@@ -237,6 +288,7 @@ static void discoverTask(void*) {
     vTaskDelay(pdMS_TO_TICKS(500));
     if (!g_discoverFast || WiFi.status() != WL_CONNECTED) continue;
     uint32_t t0 = millis();
+    checkSdcp(nullptr);   // Elegoo: one broadcast, answers within a moment
     scanRound();   // repeats as long as the add-printer sheet is open
     Serial.printf("[search] network round took %lu ms\n", (unsigned long)(millis() - t0));
   }
@@ -247,6 +299,7 @@ void discover_check(const char* ip) {
   checkCreality(ip);
   checkPrusa(ip);
   checkMoonraker(ip);
+  checkSdcp(ip);
   Serial.printf("[search] check of %s done\n", ip);
 }
 
