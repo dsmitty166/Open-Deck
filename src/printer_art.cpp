@@ -25,6 +25,11 @@ uint8_t printer_pic_auto(const char* code, uint8_t brand) {
     if (!strncmp(code, "EN", 2) || !strcmp(code, "EOS")) return PIC_EL_NEPTUNE;
     return PIC_EL_CC;
   }
+  if (brand == BRAND_ANYCUBIC) {   // "AK<model id>" (Kobra), "AP..." (Photon)
+    if (!strncmp(code, "AP", 2)) return PIC_AC_PHOTON;
+    if (!strcmp(code, "AK20025") || !strcmp(code, "AK20029")) return PIC_AC_S1;   // Kobra S1 / S1 Max
+    return PIC_AC_KOBRA;
+  }
   if (brand == BRAND_PRUSA) {
     if (strcasestr(code, "mini")) return PIC_PR_MINI;
     if (strcasestr(code, "xl")) return PIC_PR_XL;
@@ -47,7 +52,8 @@ const char* printer_pic_name(uint8_t pic) {
     "MK4 / MK3", "MINI", "XL", "Core One",
     "Open Deck", "Smiley",
     "U1", "Klipper",
-    "Centauri", "Neptune 4", "Saturn", "Mars" };
+    "Centauri", "Neptune 4", "Saturn", "Mars",
+    "Kobra 3", "Kobra S1", "Photon" };
   return pic < PIC_COUNT ? N[pic] : "";
 }
 
@@ -57,6 +63,7 @@ int printer_pic_brand(uint8_t pic) {
   if (pic >= PIC_PR_MK4 && pic <= PIC_PR_COREONE) return BRAND_PRUSA;
   if (pic == PIC_SM_U1 || pic == PIC_KLIPPER) return BRAND_SNAPMAKER;
   if (pic >= PIC_EL_CC && pic <= PIC_EL_MARS) return BRAND_ELEGOO;
+  if (pic >= PIC_AC_KOBRA && pic <= PIC_AC_PHOTON) return BRAND_ANYCUBIC;
   return -1;
 }
 
@@ -424,10 +431,10 @@ static void drawElNeptune(Painter& p) {
 
 // resin printer: base with the screen, tinted UV cover with the z column and build plate
 // inside, vat at the bottom. Saturn (big) and Mars (smaller)
-static void drawElResin(Painter& p, bool big) {
+static void drawElResin(Painter& p, bool big, uint32_t scr = EL_SCR) {
   float x1 = big ? 14 : 22, x2 = big ? 86 : 78, top = big ? 8 : 20;
   p.rect(x1 - 4, 72, x2 + 4, 92, 0x26292D, 3, 1.6f, EDGE);                // base
-  p.rect((x1 + x2) / 2 - 10, 80, (x1 + x2) / 2 + 10, 87, EL_SCR, 1.2f);   // screen
+  p.rect((x1 + x2) / 2 - 10, 80, (x1 + x2) / 2 + 10, 87, scr, 1.2f);      // screen
   p.rect(x1, top, x2, 72, AMBER, 4, 1.4f, 0xC98418, LV_OPA_50);           // UV cover (see-through)
   float cx = (x1 + x2) / 2;
   p.rect(cx + 8, top + 6, cx + 13, 70, 0x3A3D41, 1, 1, GEDGE);            // z column at the back
@@ -435,6 +442,41 @@ static void drawElResin(Painter& p, bool big) {
   p.rect(cx - 14, top + 28, cx + 4, top + 31, EDGE, 0.8f);
   p.rect(x1 + 6, 63, x2 - 6, 71, 0x1C1F22, 1.5f, 1.2f, GEDGE);            // vat
   p.rect(x1 + 9, 66, x2 - 9, 69, AMBER, 1, 0, 0, LV_OPA_70);              // resin
+}
+
+// ---------------------------------------------------------------------
+//  Anycubic
+// ---------------------------------------------------------------------
+static const uint32_t AC_SCR = 0x2F6BFF;   // screens
+
+// Kobra 3 (Max / V2), Kobra 2 Pro / Plus / Max: bed slinger with a slim gantry, screen on
+// an arm at the right front, filament box (ACE) next to it
+static void drawAcKobra(Painter& p) {
+  p.rect(6, 82, 86, 93, FRAME, 3, 1.6f, EDGE);                            // base
+  p.rect(12, 12, 18, 83, FRAME, 1.5f, 1.4f, EDGE);                        // uprights
+  p.rect(70, 12, 76, 83, FRAME, 1.5f, 1.4f, EDGE);
+  p.rect(12, 9, 76, 15, FRAME, 1.5f, 1.4f, EDGE);                         // top bar
+  p.line(18, 42, 70, 42, PART, 1.8f);                                     // x gantry
+  p.rect(36, 34, 50, 49, 0xE6E8EA, 3, 1.2f, EDGE);                        // white toolhead
+  p.rect(41.4f, 49, 44.6f, 52.5f, PART);
+  p.rect(14, 74, 74, 78, PART, 1);                                        // bed
+  p.rect(66, 85, 82, 91, AC_SCR, 1.2f);                                   // screen
+  p.rect(80, 52, 97, 82, 0x2A2D31, 3, 1.2f, GEDGE);                       // ACE filament box
+  p.rect(83, 56, 94, 64, GLASS, 2, 1, GEDGE);
+}
+
+// Kobra S1 (Max): closed CoreXY box with a glass door, screen in the front skirt
+static void drawAcS1(Painter& p) {
+  p.rect(10, 8, 90, 92, 0x1E2023, 5, 1.6f, EDGE);                         // housing
+  p.rect(15, 13, 85, 78, GLASS, 3, 1.2f, GEDGE);                          // glass door
+  p.rect(80, 38, 82, 54, EDGE, 1);                                        // handle (right)
+  p.line(20, 28, 80, 28, GEDGE, 1.2f);                                    // gantry
+  p.rect(41, 21, 55, 35, 0xE6E8EA, 3, 1, EDGE);                           // white toolhead
+  p.rect(46.4f, 35, 49.6f, 38.5f, PART);
+  p.rect(24, 63, 76, 66, PART, 1);                                        // bed
+  p.rect(16, 82, 36, 88.5f, AC_SCR, 1.2f);                                // screen
+  p.rect(13, 92, 21, 95, EDGE, 1);                                        // feet
+  p.rect(79, 92, 87, 95, EDGE, 1);
 }
 
 // ---------------------------------------------------------------------
@@ -514,6 +556,9 @@ const lv_image_dsc_t* printer_pic(uint8_t pic, const char* modelCode, int size, 
     case PIC_EL_NEPTUNE:  drawElNeptune(p); break;
     case PIC_EL_SATURN:   drawElResin(p, true); break;
     case PIC_EL_MARS:     drawElResin(p, false); break;
+    case PIC_AC_KOBRA:    drawAcKobra(p); break;
+    case PIC_AC_S1:       drawAcS1(p); break;
+    case PIC_AC_PHOTON:   drawElResin(p, false, AC_SCR); break;
     default:         drawEnclosed(p, 12, 8, 88, 91, 0x2A2C2F, 14, false, 1); break;   // X1
   }
   lv_canvas_finish_layer(canvas, &layer);

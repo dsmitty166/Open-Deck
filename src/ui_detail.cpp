@@ -109,10 +109,12 @@ static void sendCreality(uint8_t s, const char* key, int value) {
 
 static bool moonraker(uint8_t s) { return uses_moonraker(printer_brand(s), g_snapCfg[s].model); }
 static bool sdcp(uint8_t s) { return printer_brand(s) == BRAND_ELEGOO && !moonraker(s); }
+static bool anycubic(uint8_t s) { return printer_brand(s) == BRAND_ANYCUBIC; }
 
 void cmd_pause_resume(uint8_t s) {
   bool paused = ui_job(s) == ST_PAUSE;
-  if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, paused ? "resume" : "pause");
+  if (anycubic(s)) anycubic_command(s, paused ? "resume" : "pause");
+  else if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, paused ? "resume" : "pause");
   else if (moonraker(s)) moonraker_command(s, paused ? "resume" : "pause");
   else if (sdcp(s)) elegoo_command(s, paused ? "resume" : "pause");
   else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "pause", paused ? 0 : 1);
@@ -122,7 +124,8 @@ void cmd_pause_resume(uint8_t s) {
 
 static void stopConfirmed(void* u) {
   uint8_t s = (uint8_t)(intptr_t)u;
-  if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, "stop");
+  if (anycubic(s)) anycubic_command(s, "stop");
+  else if (printer_brand(s) == BRAND_PRUSA) prusa_command(s, "stop");
   else if (moonraker(s)) moonraker_command(s, "stop");
   else if (sdcp(s)) elegoo_command(s, "stop");
   else if (printer_brand(s) == BRAND_CREALITY) sendCreality(s, "stop", 1);
@@ -143,8 +146,9 @@ void cmd_light(uint8_t s) {
     ui_toast(on ? "Light on" : "Light off");
     return;
   }
-  if (sdcp(s)) {
-    elegoo_command(s, on ? "light 1" : "light 0");
+  if (sdcp(s) || anycubic(s)) {
+    if (anycubic(s)) anycubic_command(s, on ? "light 1" : "light 0");
+    else elegoo_command(s, on ? "light 1" : "light 0");
     ui_toast(on ? "Light on" : "Light off");
     return;
   }
@@ -161,6 +165,13 @@ void cmd_speed(uint8_t s, int level) {
   static const int PCT[4] = { 50, 100, 124, 166 };   // same steps as Bambu
   if (printer_brand(s) == BRAND_CREALITY) {
     sendCreality(s, "setFeedratePct", PCT[constrain(level, 1, 4) - 1]);
+    ui_toast("Speed changed");
+    return;
+  }
+  if (anycubic(s)) {   // three modes: 1 silent, 2 standard, 3 sport
+    char c[16];
+    snprintf(c, sizeof(c), "speed %d", constrain(level, 1, 3));
+    anycubic_command(s, c);
     ui_toast("Speed changed");
     return;
   }
@@ -333,6 +344,8 @@ void detail_open(uint8_t s) {
   lv_obj_set_pos(rBrand, 18, 16);
   rModel = ui_label(rp, B28, C_TEXT, "");
   lv_obj_set_pos(rModel, 18, 38);
+  lv_obj_set_width(rModel, rw - 40);
+  lv_label_set_long_mode(rModel, LV_LABEL_LONG_DOT);
   rState = ui_label(rp, S14, C_DIM, "");
   lv_obj_set_pos(rState, 18, 76);
 
@@ -508,13 +521,16 @@ void detail_update(uint8_t s) {
   ui_set_text(rBrand, g_snapCfg[s].name);
   char modelTxt[48];
   brandModelText(printer_brand(s), g_snapCfg[s].model, modelTxt, sizeof(modelTxt));
+  // long names ("Anycubic Photon Mono X 6K", "Elegoo Saturn 4 Ultra 16K"): smaller font
+  lv_obj_set_style_text_font(rModel, strlen(modelTxt) > 20 ? B20 : B28, 0);
+  lv_obj_set_y(rModel, strlen(modelTxt) > 20 ? 44 : 38);
   ui_set_text(rModel, modelTxt);
   ui_set_text(rState, ui_state_text(s));
   lv_obj_set_style_text_color(rState, ui_state_color(s), 0);
   for (int i = 0; i < 4; i++) {
     bool act = st.speedLevel == i + 1;
     lv_obj_set_style_bg_color(spBtn[i], act ? C_GREEN : C_PANEL2, 0);
-    setEnabled(spBtn[i], on && job && !prusa && !resin);
+    setEnabled(spBtn[i], on && job && !prusa && !resin && !(anycubic(s) && i == 3));   // Anycubic: 3 modes
   }
   int8_t fv[3] = { st.fanPart, st.fanAux, st.fanChamber };
   for (int i = 0; i < 3; i++) {

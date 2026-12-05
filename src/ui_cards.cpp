@@ -502,7 +502,8 @@ void cards_update(uint8_t s) {
   else if (j == ST_FAILED)  { sym = ICO_WARNING; txt = "FAILED"; sub = "Check printer"; }
   else if (j == ST_IDLE)    { sym = ICO_PRINT;   txt = "READY";  sc = C_DIM; }
   else if (!on)             { sym = auth ? ICO_LOCK : ICO_WIFI_OFF;
-                              txt = auth ? "WRONG CODE" : (st.conn == CONN_CONNECTING ? "CONNECTING" : "OFFLINE"); }
+                              txt = auth ? ui_state_text(s) : (st.conn == CONN_CONNECTING ? "CONNECTING" : "OFFLINE");
+                              if (auth && printer_brand(s) == BRAND_ANYCUBIC) sub = "Turn on at printer"; }
   // idle: drawing of the printer instead of the symbol
   bool art = j == ST_IDLE;
   show(c.art, art);

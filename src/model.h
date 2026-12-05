@@ -77,9 +77,11 @@ enum Brand : uint8_t {
                     // Old name kept (the number is stored); shown as "Klipper".
   BRAND_ELEGOO,     // Elegoo (beta): SDCP over WebSocket 3030 (Centauri Carbon, Saturn / Mars resin printers),
                     // Neptune 4 family over Moonraker (model code "EN...")
+  BRAND_ANYCUBIC,   // Anycubic (beta): Kobra 3 / S1 in LAN mode (MQTT over TLS 9883, login from HTTP 18910),
+                    // Photon Mono X / SE (TCP 6000, model code "AP...")
   BRAND_COUNT
 };
-const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Klipper", "Elegoo"
+const char* brandName(uint8_t b);   // "Bambu Lab", "Creality", "Prusa", "Klipper", "Elegoo", "Anycubic"
 void brandModelText(uint8_t brand, const char* modelCode, char* out, size_t n);   // "Prusa MK4", "Snapmaker U1"
 
 struct PrinterSlot {
@@ -194,6 +196,11 @@ void elegoo_command(uint8_t slot, const char* cmd);       // "pause", "resume", 
 bool elegoo_is_klipper(const char* modelCode);           // Neptune 4 family: Moonraker instead of SDCP
 bool elegoo_is_resin(const char* modelCode);             // Saturn / Mars / Jupiter
 void elegoo_model_code(const char* machineName, char* out, size_t n);   // "Centauri Carbon" -> "ECC"
+// ---- anycubic.cpp: Anycubic Kobra (LAN mode) and Photon (own task) ----
+void anycubic_start();
+void anycubic_command(uint8_t slot, const char* cmd);     // "pause", "resume", "stop", "speed 1-3", "light 0|1"
+bool anycubic_is_resin(const char* modelCode);           // Photon ("AP...")
+void anycubic_photon_code(const char* name, char* out, size_t n);   // "Photon Mono X 6K" -> "APMX6K"
 // Klipper (Moonraker) is used by: brand Klipper, and Elegoo Neptune 4
 inline bool uses_moonraker(uint8_t brand, const char* modelCode) {
   return brand == BRAND_SNAPMAKER || (brand == BRAND_ELEGOO && elegoo_is_klipper(modelCode));

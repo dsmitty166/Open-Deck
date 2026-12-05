@@ -713,7 +713,7 @@ static void thumbTask(void*) {
         got = brand == BRAND_CREALITY ? fetchCrealityThumb(i, pc, gf)
             : brand == BRAND_PRUSA    ? fetchPrusaThumb(i, pc, gf)
             : uses_moonraker(brand, pc.model) ? fetchMoonrakerThumb(i, pc, gf)
-            : brand == BRAND_ELEGOO   ? false   // SDCP: no preview images yet
+            : brand == BRAND_ELEGOO || brand == BRAND_ANYCUBIC ? false   // SDCP / Anycubic: no preview images yet
                                       : fetchThumb(i, pc, gf, st);
         cacheSave[0] = 0;
       }

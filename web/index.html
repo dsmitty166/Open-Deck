@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open Deck Installer</title>
-<meta name="description" content="Install the Open Deck firmware on a Waveshare ESP32-S3-Touch-LCD-7 directly from the browser.">
+<meta name="description" content="Install the Open Deck firmware on a Waveshare ESP32-S3-Touch-LCD-7 / 7B directly from the browser.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -85,7 +85,7 @@
       </svg>
     </div>
     <h1>Open Deck</h1>
-    <p class="sub">A local overview of all your Bambu Lab printers on the Waveshare ESP32-S3-Touch-LCD-7. Install it right here from your browser — no tools needed.</p>
+    <p class="sub">A local overview of all your 3D printers (Bambu Lab, Creality, Prusa, Klipper, Elegoo, Anycubic) on the Waveshare ESP32-S3-Touch-LCD-7 (7B: beta). Install it right here from your browser — no tools needed.</p>
     <span class="version" id="version">Firmware</span>
   </header>
 
@@ -96,6 +96,7 @@
       <span slot="not-allowed" class="notice">The installer needs a secure connection (https).</span>
     </esp-web-install-button>
     <p class="hint">Connect the display with the USB-C port labelled <b>UART</b>, click the button and choose its serial port.</p>
+    <p class="hint">One firmware for both boards: the <b>ESP32-S3-Touch-LCD-7</b> and (beta) the <b>ESP32-S3-Touch-LCD-7B</b> are told apart at start. 7B: use the port <b>USB TO UART</b>; if the installer cannot connect, try the other position of the UART switch, or hold BOOT, press RESET, release BOOT and connect again.</p>
   </section>
 
   <div class="grid">
@@ -112,7 +113,7 @@
       <ol>
         <li>Pick your WiFi on the display and enter the password</li>
         <li>Open <b>Settings → Add Printer</b></li>
-        <li>Tap a found printer and enter its access code</li>
+        <li>Tap a found printer (Bambu Lab: enter its access code; Anycubic Kobra: switch on LAN mode first; most others only need the IP address)</li>
       </ol>
     </section>
   </div>
@@ -128,7 +129,7 @@
 
   <footer>
     <a href="https://github.com/" id="repo">Source code on GitHub</a> ·
-    Open Deck is an independent project, not affiliated with Bambu Lab.
+    Open Deck is an independent project, not affiliated with any printer maker.
   </footer>
 </main>
 <script>

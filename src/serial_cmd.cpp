@@ -66,7 +66,7 @@ struct PartWriter {
   }
 };
 
-static void packPixels(const uint16_t* px, size_t n, PartWriter& w) {
+static void packRow(const uint16_t* px, size_t n, PartWriter& w) {
   size_t i = 0;
   while (i < n) {
     size_t run = 1;
@@ -88,13 +88,20 @@ static void packPixels(const uint16_t* px, size_t n, PartWriter& w) {
       w.put(px[start + k] >> 8);
     }
   }
+}
+
+// the interface picture line by line (7B: the frame buffer is wider than the interface)
+static void packPixels(PartWriter& w) {
+  const uint16_t* px = board_screen_pixels();
+  int stride = board_screen_stride();
+  for (int y = 0; y < SCREEN_H; y++) packRow(px + (size_t)y * stride, SCREEN_W, w);
   w.flush();
 }
 
 static size_t sendParts(int want) {
   PartWriter w;
   w.want = want;
-  packPixels(board_screen_pixels(), (size_t)SCREEN_W * SCREEN_H, w);
+  packPixels(w);
   return w.total;
 }
 
@@ -112,7 +119,7 @@ static void sendShot(int baud) {
   }
   PartWriter count;       // first pass: size only
   count.want = -2;
-  packPixels(board_screen_pixels(), (size_t)SCREEN_W * SCREEN_H, count);
+  packPixels(count);
   Serial.printf("#SHOT-BEGIN %d %d %u %u\n", SCREEN_W, SCREEN_H, (unsigned)count.total, (unsigned)count.part);
   sendParts(-1);
   Serial.println("#SHOT-END");
@@ -159,7 +166,7 @@ static void runCommand(char* cmd) {
     int brand = 0;
     char ip[16] = "", name[32] = "";
     if (sscanf(arg, "%d %15s %31[^\n]", &brand, ip, name) < 3 || brand < 0 || brand >= BRAND_COUNT) {
-      Serial.println("#ERR usage: addprinter <brand 0|1> <ip> <name>");
+      Serial.println("#ERR usage: addprinter <brand 0-5> <ip> <name>");   // 5 = Anycubic
       return;
     }
     strlcpy(c.ip, ip, sizeof(c.ip));

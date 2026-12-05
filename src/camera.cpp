@@ -225,7 +225,9 @@ static void camTask(void*) {
   uint32_t t0 = millis();
   bool elegooSdcp = brand == BRAND_ELEGOO && !uses_moonraker(brand, pc.model);
   if (elegooSdcp) strlcpy(camMsg, "Camera of Elegoo printers: not supported yet", sizeof(camMsg));
-  bool ok = !g_demo && WiFi.status() == WL_CONNECTED && !elegooSdcp &&
+  bool anycubic = brand == BRAND_ANYCUBIC;
+  if (anycubic) strlcpy(camMsg, "Camera of Anycubic printers: not supported yet", sizeof(camMsg));
+  bool ok = !g_demo && WiFi.status() == WL_CONNECTED && !elegooSdcp && !anycubic &&
             (brand == BRAND_BAMBU       ? fetchFrame(pc)
              : uses_moonraker(brand, pc.model) ? fetchMoonrakerSnapshot(pc, reqSlot, secret)
                                         : fetchHttpSnapshot(pc, brand, secret));

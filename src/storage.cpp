@@ -177,6 +177,7 @@ const char* brandName(uint8_t b) {
     case BRAND_PRUSA:    return "Prusa";
     case BRAND_SNAPMAKER: return "Klipper";
     case BRAND_ELEGOO:   return "Elegoo";
+    case BRAND_ANYCUBIC: return "Anycubic";
     default:             return "Bambu Lab";
   }
 }
@@ -300,6 +301,11 @@ const char* modelName(const char* code) {
     { "EM5U", "Mars 5 Ultra" }, { "EM5", "Mars 5" }, { "EM4U", "Mars 4 Ultra" }, { "EM", "Mars" },
     { "EJ", "Jupiter" }, { "EN4", "Neptune 4" }, { "EN4P", "Neptune 4 Pro" }, { "EN4PL", "Neptune 4 Plus" },
     { "EN4M", "Neptune 4 Max" }, { "EOS", "OrangeStorm Giga" }, { "E", "" },
+    // Anycubic: "AK" + the model id the Kobra reports, "AP..." for the Photon resin printers
+    { "AK20021", "Kobra 2 Pro" }, { "AK20022", "Kobra 2 Plus" }, { "AK20023", "Kobra 2 Max" },
+    { "AK20024", "Kobra 3" }, { "AK20025", "Kobra S1" }, { "AK20026", "Kobra 3 Max" }, { "AK20027", "Kobra 3 V2" },
+    { "AK20028", "Kobra 4" }, { "AK20029", "Kobra S1 Max" }, { "AK20030", "Kobra X" }, { "AK", "Kobra" },
+    { "APMX6K", "Photon Mono X 6K" }, { "APMX", "Photon Mono X" }, { "APMSE", "Photon Mono SE" }, { "AP", "Photon" },
   };
   if (!code || !code[0]) return "";
   for (auto& m : MAP)
@@ -310,7 +316,8 @@ const char* modelName(const char* code) {
 // "Benchy.gcode.3mf" -> "Benchy"
 void cleanModelName(const char* in, char* out, size_t n) {
   static const char* const EXT[] = { "stl", "3mf", "gcode", "step", "stp", "obj", "amf", "ply",
-                                     "ctb", "goo", "prz", "cbddlp", "jxs" };   // resin slicer files
+                                     "ctb", "goo", "prz", "cbddlp", "jxs",     // resin slicer files
+                                     "pwmb", "pwmx", "pwma", "pwms", "pwmo", "pws", "pw0", "photon" };
   strlcpy(out, in, n);
   bool cut = true;
   while (cut) {

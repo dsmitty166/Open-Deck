@@ -14,6 +14,7 @@ enum PrinterPic : uint8_t {
   PIC_SM_U1,                                                                       // Klipper: Snapmaker U1
   PIC_KLIPPER,                                                                     // Klipper: generic CoreXY
   PIC_EL_CC, PIC_EL_NEPTUNE, PIC_EL_SATURN, PIC_EL_MARS,                           // Elegoo
+  PIC_AC_KOBRA, PIC_AC_S1, PIC_AC_PHOTON,                                          // Anycubic
   PIC_COUNT
 };
 const char* printer_pic_name(uint8_t pic);                  // "X1", "K1 / K1C", "MK4" ...

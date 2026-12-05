@@ -4,7 +4,7 @@
 
 **3D-printable case on MakerWorld: [Open Deck – a 3D printer dashboard](https://makerworld.com/en/models/3732889-open-deck-a-3d-printer-dashboard)** (assembly: [Case](#case-3d-printed))
 
-**All your 3D printers at a glance on a 7" touchscreen.** Progress, time left, preview image, temperatures, filament, pause and stop, for Bambu Lab, Creality, Prusa, Klipper (incl. Snapmaker U1) and Elegoo printers (incl. resin, beta).
+**All your 3D printers at a glance on a 7" touchscreen.** Progress, time left, preview image, temperatures, filament, pause and stop, for Bambu Lab, Creality, Prusa, Klipper (incl. Snapmaker U1), Elegoo and Anycubic printers (incl. resin, beta).
 
 Open Deck runs **only in your own network**: no cloud, no account, no Raspberry Pi, no Home Assistant, no internet connection needed. One ESP32 display talks to the printers directly.
 
@@ -36,12 +36,15 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 | **Prusa** | MK4 / MK4S, MK3.9 / MK3.5, XL, MINI+, Core One (PrusaLink) | PrusaLink HTTP API, user `maker` + password from the printer menu (or an API key) | **beta, untested** |
 | **Klipper** | any Klipper printer with Moonraker: Snapmaker U1, Voron, RatRig, Sovol, self-built … | Moonraker HTTP API on port 7125 (or 80); only the IP address, API key only if Moonraker asks for a login | **beta, untested** |
 | **Elegoo** | Centauri Carbon (FDM); resin: Saturn 3 Ultra, Saturn 4 / 4 Ultra / 4 Ultra 16K, Mars 5 / 5 Ultra (WiFi models); Neptune 4 / 4 Pro / 4 Plus / 4 Max and OrangeStorm Giga (Klipper) | SDCP V3: WebSocket on port 3030, found automatically (UDP 3000); Neptune: Moonraker. Only the IP address | **beta, tested with a simulator only** |
+| **Anycubic** | Kobra 3 / 3 Max / 3 V2, Kobra S1 / S1 Max, Kobra 2 Pro / Plus / Max (with LAN mode); resin: Photon Mono X / X 6K / SE (WiFi) | Kobra: LAN mode (MQTT over TLS, port 9883, login from port 18910); Photon: TCP port 6000. Only the IP address, found by the search | **beta, tested with a simulator only** |
 
 **Prusa owners wanted:** the Prusa support is written from the official PrusaLink API but has not been tested on a printer yet. If you can help, see [docs/prusa-beta-testers.md](docs/prusa-beta-testers.md). The **MK3S / MK3S+** has no network of its own; with a Raspberry Pi and PrusaLink, older PrusaLink versions only offer the older API, which Open Deck does not support yet.
 
 **Klipper and Snapmaker U1 owners wanted:** the Klipper support is written from the standard Moonraker API, which the U1 runs as well. If you can help, see [docs/snapmaker-u1-beta-testers.md](docs/snapmaker-u1-beta-testers.md). Choose **"Klipper"** as the brand. The Snapmaker 2.0 (A150 / A250 / A350), J1 and Artisan use other, undocumented protocols and are not supported.
 
 **Elegoo owners wanted (beta):** the Elegoo support is written from Elegoo's published SDCP V3 protocol and tested against a simulator, not on a real printer yet. Choose **"Elegoo"** as the brand; the printer is found by the network search, or enter its IP address. Resin printers show UV LED and vat temperature and the layer count instead of nozzle, bed and filament; they have no light and no speed buttons. Not yet supported: **Centauri Carbon 2** (other protocol with access code), older resin printers that still use SDCP over MQTT (e.g. Mars 4 Ultra), preview images and camera of SDCP printers.
+
+**Anycubic owners wanted (beta):** written from the published descriptions of Anycubic's local protocols and tested against a simulator, not on a real printer yet. Choose **"Anycubic"** as the brand. **Kobra:** switch on **LAN mode** on the printer first (printer screen → Settings → Network → LAN mode); without it the card shows "LAN MODE OFF". Note that the Anycubic app / cloud cannot be used while LAN mode is on. Shown: progress, layers, time left, temperatures, fans, speed mode (Silent / Standard / Sport), light and the ACE filament colors; pause, resume, stop. **Photon Mono X / X 6K / SE:** progress, layers, time left; pause, resume, stop (they report no temperatures). The **Kobra 2 / Kobra 2 Neo** with stock firmware have no local interface; with the community firmware **Rinkhals** they run Moonraker: add them as **"Klipper"**. Not yet: preview images, camera, newer Photon models (Mono M5s, M7) that only use the cloud.
 
 ## Features
 
@@ -50,7 +53,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 - The **card edge color** shows the state: green printing / preparing, yellow paused, red failed, blue finished, white idle, orange wrong access code, no edge offline.
 - **Progress ring** with the **preview image** of the model (in color), time left and finish time.
 - Buttons right on the card: **Resume**, **Dismiss** (finished / failed), **Edit printer** (wrong access code).
-- A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa, Snapmaker U1, generic Klipper, Elegoo Centauri / Neptune / Saturn / Mars) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
+- A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa, Snapmaker U1, generic Klipper, Elegoo Centauri / Neptune / Saturn / Mars, Anycubic Kobra / Kobra S1 / Photon) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
 
 **Details and control**
 - Detail page: nozzle, bed and chamber temperature, fans, print speed (4 steps), light, pause / resume / stop.
@@ -60,7 +63,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 
 **Display**
 - **4 looks:** Bambu Lab (dark, green), White, Prusa (dark, orange), Colorful.
-- **Screensaver clock** when nothing is printing: glowing particles, date, one pill per printer. The moon button in the top bar starts it right away.
+- **Screensaver clock** when nothing is printing: glowing particles, date, one pill per printer. The moon button in the top bar starts it right away. Or choose **"Nothing – screen off"**: the screen turns off and wakes up with a tap.
 - **Brightness** (100–40 %) and **night mode** (darker, or screen off and tap to wake) for a time window.
 - Text fields with cursor, tap to place it; names start with a capital letter like on a phone.
 
@@ -77,6 +80,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 ## What you need
 
 - **Waveshare ESP32-S3-Touch-LCD-7** and a USB-C **data** cable (port labelled **UART**).
+- **ESP32-S3-Touch-LCD-7B (beta, untested):** the same firmware recognizes the 7B (1024 × 600) at start and shows the 800 × 480 interface in the middle of the screen with a black border. Written from Waveshare's 7B documentation and demo code, not tested on the board yet. Flash it over the port **USB TO UART**; if the installer reports "Failed to initialize", try the other position of the UART switch, or hold **BOOT**, press **RESET**, release **BOOT** and connect again. The case is made for the 7.
 - Chrome or Edge on a computer (for the web installer).
 - Optional: a microSD card (FAT32) for backgrounds, preview cache and backups.
 - Per printer:
@@ -88,6 +92,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
   | Prusa | IP address, PrusaLink user `maker` and the **password** (printer → Settings → Network → PrusaLink) |
   | Klipper / Snapmaker U1 | the **IP address** (the one you open Mainsail / Fluidd with; U1: printer screen → network settings) |
   | Elegoo (beta) | the **IP address** (printer screen → network settings); usually found by the search |
+  | Anycubic (beta) | the **IP address**; Kobra: **LAN mode** switched on (printer screen → Settings → Network); usually found by the search |
 
   Printer and display must be in the same network.
 
@@ -132,7 +137,7 @@ The first build rebuilds ESP-IDF with display-optimized settings and takes **10�
 ## First start
 
 1. Choose your WiFi and enter the password.
-2. **Settings → Add Printer.** Bambu Lab printers in your network are listed right away; Creality, Prusa, Klipper and Elegoo printers are searched too (this takes longer). Tap a printer, or use **Enter manually**: choose the brand, then fill in the fields.
+2. **Settings → Add Printer.** Bambu Lab printers in your network are listed right away; Creality, Prusa, Klipper, Elegoo and Anycubic printers are searched too (this takes longer). Tap a printer, or use **Enter manually**: choose the brand, then fill in the fields.
 3. Optional in the settings: dashboard name, time zone, screensaver, look, brightness, night mode.
 
 All settings are stored on the display (and on the SD card, if one is inserted).
@@ -144,6 +149,7 @@ All settings are stored on the display (and on the SD card, if one is inserted).
 - **Prusa:** the thumbnail from PrusaLink.
 - **Klipper / Snapmaker U1:** the slicer's thumbnail from Moonraker (or from the G-code, like Creality).
 - **Elegoo:** Neptune 4 like Klipper; Centauri Carbon and resin printers: no preview yet (drawing of the printer instead).
+- **Anycubic:** no preview yet (drawing of the printer instead).
 
 Without a stored file the card shows ring and time, but no picture.
 
@@ -168,6 +174,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 - **Serial log:** connect USB and open a serial monitor at 115200 baud (`pio device monitor`). Every start prints why the display started (power on, crash, watchdog …) and the stored printers.
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
 - **"Wrong code":** Bambu access code or PrusaLink password is wrong (Klipper: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
+- **"LAN mode off"** (Anycubic Kobra): switch on LAN mode on the printer (Settings → Network); the display connects again by itself within half a minute.
 - **Camera:** printers that only stream video (Bambu X1 / H2, Creality K2 / SparkX) are not supported; decoding video is too heavy for the display.
 
 ## Settings at build time (`src/config.h`)
@@ -195,7 +202,8 @@ The file holds no personal data: WiFi and printers are entered on the touchscree
 | `src/prusa.cpp`, `src/http_util.cpp` | PrusaLink driver; small HTTP client with Digest login |
 | `src/moonraker.cpp` | Klipper / Snapmaker U1 driver (Moonraker HTTP API) |
 | `src/elegoo.cpp` | Elegoo driver (SDCP V3 over WebSocket; Neptune 4 goes to the Moonraker driver) |
-| `src/discover.cpp` | network search for Creality / Prusa / Klipper / Elegoo |
+| `src/anycubic.cpp` | Anycubic driver (Kobra LAN mode: HTTP login + MQTT over TLS; Photon: TCP 6000) |
+| `src/discover.cpp` | network search for Creality / Prusa / Klipper / Elegoo / Anycubic |
 | `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink, Moonraker), SD cache |
 | `src/camera.cpp` | camera snapshots |
 | `src/storage.cpp`, `src/backup.cpp`, `src/sdcard.cpp` | settings in NVS flash, SD backup, SD card |
@@ -238,4 +246,4 @@ Third-party parts keep their own licenses:
 - Libraries (downloaded at build time): LVGL (MIT), ArduinoJson (MIT).
 - Web installer: ESP Web Tools (Apache License 2.0), loaded from a CDN.
 
-Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality, Prusa Research, Snapmaker or Elegoo. All product names are trademarks of their owners.
+Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality, Prusa Research, Snapmaker, Elegoo or Anycubic. All product names are trademarks of their owners.

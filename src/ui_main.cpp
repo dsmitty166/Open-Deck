@@ -43,7 +43,8 @@ static uint32_t jobKey(uint8_t s) {
 bool ui_finished_visible(uint8_t s) { return g_ack[s] != jobKey(s); }
 
 bool ui_resin(uint8_t s) {
-  return g_snap[s].resin || (printer_brand(s) == BRAND_ELEGOO && elegoo_is_resin(g_snapCfg[s].model));
+  return g_snap[s].resin || (printer_brand(s) == BRAND_ELEGOO && elegoo_is_resin(g_snapCfg[s].model)) ||
+         (printer_brand(s) == BRAND_ANYCUBIC && anycubic_is_resin(g_snapCfg[s].model));
 }
 
 void ui_dismiss(uint8_t s) {
@@ -84,7 +85,7 @@ const char* ui_state_text(uint8_t s) {
     }
   }
   switch (g_snap[s].conn) {
-    case CONN_AUTH:       return "WRONG CODE";
+    case CONN_AUTH:       return printer_brand(s) == BRAND_ANYCUBIC ? "LAN MODE OFF" : "WRONG CODE";
     case CONN_CONNECTING: return "CONNECTING";
     case CONN_ONLINE:     return "LOADING";
     default:              return "OFFLINE";

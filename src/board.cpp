@@ -13,21 +13,42 @@
 #define PIN_I2C_SCL 9
 #define PIN_TP_INT  4
 
-// CH422G: 0x24 = mode register, 0x38 = output register of EXIO0-7
+// Two boards are supported, detected at start (board_init):
+//   ESP32-S3-Touch-LCD-7   800 x 480, CH422G IO expander
+//   ESP32-S3-Touch-LCD-7B  1024 x 600, other IO expander (register protocol at 0x24),
+//                          panel power on EXIO6. Same display, touch and SD pins.
+//                          The 800 x 480 interface is shown in the middle of the panel.
+// CH422G (7): the I2C address is the command: 0x24 = mode, 0x38 = outputs EXIO0-7
 #define CH422_MODE  0x24
 #define CH422_OUT   0x38
+// IO expander of the 7B (Waveshare demo code "io_extension"): address 0x24, then register + value
+#define IOX_ADDR    0x24
+#define IOX_MODE    0x02   // 0xFF = all pins outputs
+#define IOX_OUT     0x03
 #define EXIO_TP_RST  (1 << 1)
 #define EXIO_LCD_BL  (1 << 2)
 #define EXIO_LCD_RST (1 << 3)
 #define EXIO_SD_CS   (1 << 4)
 #define EXIO_USB_SEL (1 << 5)   // low = USB port active, high = CAN
+#define EXIO_LCD_VDD (1 << 6)   // 7B: panel power (LCD_VDD_EN)
 
 static esp_lcd_panel_handle_t panel = nullptr;
 static uint8_t exio = 0;
 static uint8_t gtAddr = 0x5D;
 
+// panel size and where the 800 x 480 interface sits on it
+static bool is7B = false;
+static int  PW = SCREEN_W, PH = SCREEN_H, OX = 0, OY = 0;
+
+bool board_is_7b() { return is7B; }
+
 static void exioWrite() {
-  Wire.beginTransmission(CH422_OUT);
+  if (is7B) {
+    Wire.beginTransmission(IOX_ADDR);
+    Wire.write(IOX_OUT);
+  } else {
+    Wire.beginTransmission(CH422_OUT);
+  }
   Wire.write(exio);
   Wire.endTransmission();
 }
@@ -100,11 +121,15 @@ static void touchRead(lv_indev_t*, lv_indev_data_t* data) {
     if (n > 0 && n <= 5) {
       uint8_t p[4];
       if (gtRead(0x8150, p, 4)) {
-        x = p[0] | (p[1] << 8);
-        y = p[2] | (p[3] << 8);
-        if (x >= SCREEN_W) x = SCREEN_W - 1;
-        if (y >= SCREEN_H) y = SCREEN_H - 1;
-        down = true;
+        // panel coordinates -> interface (7B: the interface sits in the middle of the panel)
+        int px = (p[0] | (p[1] << 8)) - OX, py = (p[2] | (p[3] << 8)) - OY;
+        if (px >= 0 && py >= 0 && px < SCREEN_W && py < SCREEN_H) {
+          x = px;
+          y = py;
+          down = true;
+        } else {
+          down = false;   // touch on the black border
+        }
       }
     } else {
       down = false;
@@ -160,9 +185,11 @@ void board_fake_touch(int x, int y, uint32_t ms) {
 //   broken frame every few seconds. So bounce buffers stay on, but their refill interrupt
 //   runs on core 0 (the panel is created there), away from the UI on core 1.
 #define USE_BOUNCE   1
-#define BOUNCE_LINES 10     // 2 x 16 KB internal RAM
 #define DRAW_LINES   16     // LVGL draw buffers (2 x 25 KB internal RAM)
-#define PCLK_HZ      (14 * 1000 * 1000)
+// bounce buffers 2 x 16 KB internal RAM: 7: 10 lines of 800, 7B: 8 lines of 1024 (600 / 8 = 75 blocks)
+static int      bounceLines = 10;
+// 7: 14 MHz = 34 frames/s, less PSRAM load than 16 MHz. 7B: Waveshare's value (about 33 frames/s)
+static uint32_t pclkHz = 14 * 1000 * 1000;
 
 static SemaphoreHandle_t vsyncSem;
 static volatile uint8_t  resyncFrames = 0;
@@ -176,8 +203,8 @@ static int32_t           learnWin[8];
 static uint8_t           learnN = 0;
 static uint16_t          framesSinceFix = 0xFFFF;
 static uint8_t           quickFixes = 0;
-// half a block in CPU cycles (240 MHz): lines * (800 + porches) / pclk / 2
-static const int32_t SHIFT_THRESHOLD = (int32_t)(240e6 * BOUNCE_LINES * (SCREEN_W + 20) / (double)PCLK_HZ / 2);
+// half a block in CPU cycles (240 MHz): lines * (width + porches) / pclk / 2 (set in panelInit)
+static int32_t SHIFT_THRESHOLD = 0;
 
 void board_resync() { resyncFrames = 1; }
 uint32_t board_resync_count() { return resyncCount; }
@@ -194,7 +221,7 @@ static SemaphoreHandle_t swapSem;
 static bool IRAM_ATTR onBounceFinish(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t*, void*) {
   tFinish = esp_cpu_get_cycle_count();
   if (pendingFb) {
-    esp_lcd_panel_draw_bitmap(p, 0, 0, SCREEN_W, SCREEN_H, pendingFb);
+    esp_lcd_panel_draw_bitmap(p, 0, 0, PW, PH, pendingFb);
     pendingFb = nullptr;
     BaseType_t w = pdFALSE;
     xSemaphoreGiveFromISR(swapSem, &w);
@@ -259,20 +286,31 @@ static bool IRAM_ATTR onVsync(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_
 static void panelInit() {
   esp_lcd_rgb_panel_config_t cfg = {};
   cfg.clk_src = LCD_CLK_SRC_DEFAULT;
-  cfg.timings.pclk_hz = PCLK_HZ;   // 14 MHz = 34 frames/s, less PSRAM load than 16 MHz
-  cfg.timings.h_res = SCREEN_W;
-  cfg.timings.v_res = SCREEN_H;
-  cfg.timings.hsync_pulse_width = 4;
-  cfg.timings.hsync_back_porch = 8;
-  cfg.timings.hsync_front_porch = 8;
-  cfg.timings.vsync_pulse_width = 4;
-  cfg.timings.vsync_back_porch = 8;
-  cfg.timings.vsync_front_porch = 8;
+  cfg.timings.pclk_hz = pclkHz;
+  cfg.timings.h_res = PW;
+  cfg.timings.v_res = PH;
+  if (is7B) {   // values from Waveshare's 7B demo code (rgb_lcd_port.h)
+    cfg.timings.hsync_pulse_width = 162;
+    cfg.timings.hsync_back_porch = 152;
+    cfg.timings.hsync_front_porch = 48;
+    cfg.timings.vsync_pulse_width = 45;
+    cfg.timings.vsync_back_porch = 13;
+    cfg.timings.vsync_front_porch = 3;
+  } else {
+    cfg.timings.hsync_pulse_width = 4;
+    cfg.timings.hsync_back_porch = 8;
+    cfg.timings.hsync_front_porch = 8;
+    cfg.timings.vsync_pulse_width = 4;
+    cfg.timings.vsync_back_porch = 8;
+    cfg.timings.vsync_front_porch = 8;
+  }
   cfg.timings.flags.pclk_active_neg = 1;
   cfg.data_width = 16;
   cfg.bits_per_pixel = 16;
   cfg.num_fbs = 2;
-  cfg.bounce_buffer_size_px = USE_BOUNCE ? SCREEN_W * BOUNCE_LINES : 0;
+  cfg.bounce_buffer_size_px = USE_BOUNCE ? PW * bounceLines : 0;
+  int lineClocks = PW + cfg.timings.hsync_pulse_width + cfg.timings.hsync_back_porch + cfg.timings.hsync_front_porch;
+  SHIFT_THRESHOLD = (int32_t)(240e6 * bounceLines * lineClocks / (double)pclkHz / 2);
   cfg.psram_trans_align = 64;
   cfg.hsync_gpio_num = 46;
   cfg.vsync_gpio_num = 3;
@@ -331,13 +369,16 @@ static lv_area_t dirty[MAX_DIRTY];
 static uint8_t   dirtyCount = 0;
 static bool      dirtyAll = false;
 
-// picture currently on screen (RGB565); only valid between LVGL refreshes
-const uint16_t* board_screen_pixels() { return (const uint16_t*)fbs[back ^ 1]; }
+// picture currently on screen (RGB565, top left of the interface; one line = board_screen_stride()
+// pixels); only valid between LVGL refreshes
+const uint16_t* board_screen_pixels() { return (const uint16_t*)fbs[back ^ 1] + (size_t)OY * PW + OX; }
+int board_screen_stride() { return PW; }
 
+// interface coordinates -> frame buffer (7B: offset into the middle of the panel)
 static void copyRect(uint8_t* dst, const uint8_t* src, int srcStride, int x1, int y1, int x2, int y2) {
   int w = (x2 - x1 + 1) * 2;
   for (int y = y1; y <= y2; y++)
-    memcpy(dst + ((size_t)y * SCREEN_W + x1) * 2, src + (size_t)(y - y1) * srcStride, w);
+    memcpy(dst + ((size_t)(y + OY) * PW + x1 + OX) * 2, src + (size_t)(y - y1) * srcStride, w);
 }
 
 static void flushCb(lv_display_t* disp, const lv_area_t* a, uint8_t* px) {
@@ -360,17 +401,17 @@ static void flushCb(lv_display_t* disp, const lv_area_t* a, uint8_t* px) {
     pendingFb = fbs[back];
     if (xSemaphoreTake(swapSem, pdMS_TO_TICKS(80)) != pdTRUE) {   // fallback (should not happen)
       pendingFb = nullptr;
-      esp_lcd_panel_draw_bitmap(panel, 0, 0, SCREEN_W, SCREEN_H, fbs[back]);
+      esp_lcd_panel_draw_bitmap(panel, 0, 0, PW, PH, fbs[back]);
     }
     // bring the other buffer up to date
     uint8_t front = back;
     back ^= 1;
     if (dirtyAll) {
-      memcpy(fbs[back], fbs[front], (size_t)SCREEN_W * SCREEN_H * 2);
+      memcpy(fbs[back], fbs[front], (size_t)PW * PH * 2);
     } else {
       for (uint8_t i = 0; i < dirtyCount; i++) {
         const lv_area_t& d = dirty[i];
-        copyRect(fbs[back], fbs[front] + ((size_t)d.y1 * SCREEN_W + d.x1) * 2, SCREEN_W * 2, d.x1, d.y1, d.x2, d.y2);
+        copyRect(fbs[back], fbs[front] + ((size_t)(d.y1 + OY) * PW + d.x1 + OX) * 2, PW * 2, d.x1, d.y1, d.x2, d.y2);
       }
     }
     dirtyCount = 0;
@@ -381,15 +422,57 @@ static void flushCb(lv_display_t* disp, const lv_area_t* a, uint8_t* px) {
 }
 static uint32_t tickCb() { return millis(); }
 
-void board_set_pclk(uint32_t hz) { esp_lcd_rgb_panel_set_pclk(panel, hz); }
+void board_set_pclk(uint32_t hz) { pclkHz = hz; esp_lcd_rgb_panel_set_pclk(panel, hz); }
 
 // ---------------------------------------------------------------------
+static bool i2cAck(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+// Which board? 1) The touch chip keeps the panel resolution in its configuration
+// (0x8048: X, 0x804A: Y). 2) If it does not answer: only the CH422G of the 7 answers at 0x38.
+static void detectBoard() {
+  int tx = 0, ty = 0;
+  const uint8_t addrs[2] = { 0x5D, 0x14 };
+  for (uint8_t a : addrs) {
+    if (!i2cAck(a)) continue;
+    gtAddr = a;
+    uint8_t r[4];
+    if (gtRead(0x8048, r, 4)) { tx = r[0] | (r[1] << 8); ty = r[2] | (r[3] << 8); }
+    break;
+  }
+  bool ch422 = i2cAck(CH422_OUT), iox = i2cAck(IOX_ADDR);
+  if (tx == 1024 && ty == 600) is7B = true;
+  else if (tx == 800 && ty == 480) is7B = false;
+  else is7B = !ch422 && iox;
+  Serial.printf("Board: ESP32-S3-Touch-LCD-%s (touch reports %d x %d, CH422G %s, 0x24 %s)\n", is7B ? "7B" : "7", tx, ty,
+                ch422 ? "yes" : "no", iox ? "yes" : "no");
+  if (is7B) {
+    PW = 1024;
+    PH = 600;
+    OX = (PW - SCREEN_W) / 2;
+    OY = (PH - SCREEN_H) / 2;
+    bounceLines = 8;
+    pclkHz = 30 * 1000 * 1000;
+  }
+}
+
 void board_init() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
-  Wire.beginTransmission(CH422_MODE);
-  Wire.write(0x01);                     // EXIO0-7 as outputs
-  Wire.endTransmission();
-  exio = EXIO_LCD_RST | EXIO_SD_CS;     // backlight off until the first frame is drawn
+  detectBoard();
+  if (is7B) {
+    Wire.beginTransmission(IOX_ADDR);
+    Wire.write(IOX_MODE);
+    Wire.write(0xFF);                   // EXIO0-7 as outputs
+    Wire.endTransmission();
+    exio = EXIO_LCD_RST | EXIO_SD_CS | EXIO_LCD_VDD | EXIO_TP_RST;   // panel power on, backlight off
+  } else {
+    Wire.beginTransmission(CH422_MODE);
+    Wire.write(0x01);                   // EXIO0-7 as outputs
+    Wire.endTransmission();
+    exio = EXIO_LCD_RST | EXIO_SD_CS;   // backlight off until the first frame is drawn
+  }
   exioWrite();
 
   touchInit();
@@ -413,8 +496,8 @@ void board_init() {
   ESP_ERROR_CHECK(esp_lcd_rgb_panel_get_frame_buffer(panel, 2, &f0, &f1));
   fbs[0] = (uint8_t*)f0;
   fbs[1] = (uint8_t*)f1;
-  memset(fbs[0], 0, (size_t)SCREEN_W * SCREEN_H * 2);
-  memset(fbs[1], 0, (size_t)SCREEN_W * SCREEN_H * 2);
+  memset(fbs[0], 0, (size_t)PW * PH * 2);   // 7B: the border around the interface stays black
+  memset(fbs[1], 0, (size_t)PW * PH * 2);
   lv_display_set_flush_cb(disp, flushCb);
   lv_display_add_event_cb(disp, refrStartCb, LV_EVENT_REFR_START, nullptr);
 

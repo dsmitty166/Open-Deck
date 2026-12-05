@@ -22,14 +22,17 @@ static void checkCreality(const char* ip);
 static void checkPrusa(const char* ip);
 static void checkMoonraker(const char* ip);
 
-// One round over the /24 network: ports 9999 (Creality), 80 (Prusa) and 7125 (Snapmaker U1 /
-// Klipper) of a few hosts at a time (lwIP has only 16 sockets, the printer connections use
-// some of them).
+static void checkAnycubic(const char* ip);
+static void checkPhoton(const char* ip);
+
+// One round over the /24 network: ports 9999 (Creality), 80 (Prusa), 7125 (Snapmaker U1 /
+// Klipper), 18910 (Anycubic Kobra) and 6000 (Anycubic Photon) of a few hosts at a time
+// (lwIP has only 16 sockets, the printer connections use some of them).
 static void scanRound() {
   IPAddress me = WiFi.localIP();
-  const int HOSTS = 3;                       // 3 hosts x 3 ports = 9 sockets
-  const int NP = 3;
-  static const uint16_t PORTS[NP] = { 9999, 80, 7125 };
+  const int HOSTS = 2;                       // 2 hosts x 5 ports = 10 sockets
+  const int NP = 5;
+  static const uint16_t PORTS[NP] = { 9999, 80, 7125, 18910, 6000 };
   int h = 1;
   while (h < 255 && g_discoverFast && WiFi.status() == WL_CONNECTED) {
     int fds[HOSTS * NP];
@@ -83,6 +86,8 @@ static void scanRound() {
       snprintf(ip, sizeof(ip), "%u.%u.%u.%u", me[0], me[1], me[2], host[k]);
       if (port[k] == 9999) checkCreality(ip);
       else if (port[k] == 80) checkPrusa(ip);
+      else if (port[k] == 18910) checkAnycubic(ip);
+      else if (port[k] == 6000) checkPhoton(ip);
       else {
         // Creality OS runs Moonraker too: a host with port 9999 open is a Creality printer
         bool creality = false;
@@ -238,6 +243,68 @@ static void checkMoonraker(const char* ip) {
   Serial.printf("[search] Moonraker (%s, %s) at %s\n", d.name, d.model, ip);
 }
 
+// Anycubic Kobra: HTTP 18910 /info answers with the model and serial number (also when LAN
+// mode is off - then the printer is listed and the form says how to switch it on)
+static void checkAnycubic(const char* ip) {
+  uint8_t buf[1536];
+  size_t n = 0;
+  int st = http_request(ip, 18910, "GET", "/info", "", "", buf, sizeof(buf) - 1, &n, nullptr, 0, 2000);
+  if (st != 200) return;
+  buf[n] = 0;
+  JsonDocument doc;
+  if (deserializeJson(doc, (const char*)buf, n)) return;
+  JsonObjectConst o = doc["data"].is<JsonObjectConst>() ? doc["data"].as<JsonObjectConst>() : doc.as<JsonObjectConst>();
+  if (o["modelId"].isNull() && o["modelName"].isNull() && o["token"].isNull()) return;
+  Discovered d = {};
+  d.brand = BRAND_ANYCUBIC;
+  strlcpy(d.ip, ip, sizeof(d.ip));
+  char mid[12] = "";
+  if (o["modelId"].is<const char*>()) strlcpy(mid, o["modelId"].as<const char*>(), sizeof(mid));
+  else if (o["modelId"].is<long>()) snprintf(mid, sizeof(mid), "%ld", o["modelId"].as<long>());
+  snprintf(d.model, sizeof(d.model), "AK%s", mid);
+  strlcpy(d.name, o["modelName"] | "Anycubic", sizeof(d.name));
+  strlcpy(d.serial, o["cn"] | "", sizeof(d.serial));
+  d.seen = millis();
+  addFound(d);
+  const char* ct = o["ctrlType"] | "";
+  Serial.printf("[search] Anycubic %s (%s) at %s%s\n", d.name, d.model, ip,
+                !strcasecmp(ct, "cloud") ? " - LAN mode is off" : "");
+}
+
+// Anycubic Photon (resin): TCP 6000, "sysinfo" -> "sysinfo,<model>,<firmware>,<serial>,<wifi>,end"
+static void checkPhoton(const char* ip) {
+  WiFiClient c;
+  if (!c.connect(ip, 6000, 1000)) return;
+  c.print("sysinfo");
+  char buf[256];
+  size_t n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 1500 && n < sizeof(buf) - 1) {
+    int av = c.available();
+    if (av <= 0) { if (!c.connected()) break; delay(10); continue; }
+    int r = c.read((uint8_t*)buf + n, min((size_t)av, sizeof(buf) - 1 - n));
+    if (r > 0) n += r;
+    buf[n] = 0;
+    if (strstr(buf, ",end")) break;
+  }
+  c.stop();
+  buf[n] = 0;
+  if (strncmp(buf, "sysinfo,", 8) || !strstr(buf, ",end")) return;
+  char* f[6] = {};
+  int nf = 0;
+  for (char* p = strtok(buf, ","); p && nf < 6; p = strtok(nullptr, ",")) f[nf++] = p;
+  if (nf < 2) return;
+  Discovered d = {};
+  d.brand = BRAND_ANYCUBIC;
+  strlcpy(d.ip, ip, sizeof(d.ip));
+  anycubic_photon_code(f[1], d.model, sizeof(d.model));
+  strlcpy(d.name, f[1], sizeof(d.name));
+  if (nf >= 4) strlcpy(d.serial, f[3], sizeof(d.serial));
+  d.seen = millis();
+  addFound(d);
+  Serial.printf("[search] Anycubic %s at %s\n", d.name, ip);
+}
+
 // Elegoo (SDCP): "M99999" to UDP port 3000 (broadcast, or one address), every printer
 // answers with a JSON object: {"Id":..,"Data":{"Name":..,"MachineName":..,"MainboardIP":..,
 // "MainboardID":..,"ProtocolVersion":"V3.0.0",..}}
@@ -300,6 +367,8 @@ void discover_check(const char* ip) {
   checkPrusa(ip);
   checkMoonraker(ip);
   checkSdcp(ip);
+  checkAnycubic(ip);
+  checkPhoton(ip);
   Serial.printf("[search] check of %s done\n", ip);
 }
 
