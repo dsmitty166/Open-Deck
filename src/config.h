@@ -16,6 +16,9 @@
 
 #define MAX_PRINTERS  8
 
+// Camera: 1 = Espressif's fast JPEG decoder, 0 = only the slow one of LVGL (if the fast one makes trouble)
+#define CAMERA_FAST_JPEG 1
+
 #define DEFAULT_APP_NAME "Print Farm"   // changeable in Settings
 
 // 1 = print every received printer report to the serial monitor (debugging)

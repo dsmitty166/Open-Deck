@@ -185,7 +185,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
 - **"Wrong code":** Bambu access code or PrusaLink password is wrong (Klipper: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
 - **"LAN mode off"** (Anycubic Kobra): switch on LAN mode on the printer (Settings → Network); the display connects again by itself within half a minute.
-- **Camera:** printers that only stream H.264 video (Creality K2 / SparkX, Elegoo resin, Anycubic) are not supported; decoding video is too heavy for the display. Bambu X1 / H2 / P2S need [Bambuddy](#camera-of-bambu-lab-x1-h2-and-p2s-bambuddy). A few pictures per second are normal, or fewer: the Bambu A1 / P1 cameras send only about one per second or less. The serial log shows picture size, rate and decoding time.
+- **Camera:** printers that only stream H.264 video (Creality K2 / SparkX, Elegoo resin, Anycubic) are not supported; decoding video is too heavy for the display. Bambu X1 / H2 / P2S need [Bambuddy](#camera-of-bambu-lab-x1-h2-and-p2s-bambuddy). A few pictures per second are normal (expected: about 3 at 1920 × 1080, more for smaller pictures). The Bambu A1 / P1 cameras send only about one per second or less. The serial log shows picture size, rate and decoding time.
 
 ## Settings at build time (`src/config.h`)
 
@@ -195,6 +195,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 | `OTA_PASSWORD` | optional update password |
 | `DEFAULT_TZ` | time zone at first start (changeable in the settings) |
 | `MAX_PRINTERS` | 8 |
+| `CAMERA_FAST_JPEG` | 1 = fast JPEG decoder for the camera (Espressif), 0 = only the slow one |
 | `DEFAULT_APP_NAME` | name in the top bar (changeable in the settings) |
 | `DEBUG_MQTT` | 1 = print every printer report to the serial monitor |
 
@@ -215,7 +216,7 @@ The file holds no personal data: WiFi and printers are entered on the touchscree
 | `src/anycubic.cpp` | Anycubic driver (Kobra LAN mode: HTTP login + MQTT over TLS; Photon: TCP 6000) |
 | `src/discover.cpp` | network search for Creality / Prusa / Klipper / Elegoo / Anycubic |
 | `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink, Moonraker), SD cache |
-| `src/camera.cpp` | live camera view (JPEG / MJPEG cameras) |
+| `src/camera.cpp`, `src/jpeg.cpp` | live camera view (JPEG / MJPEG cameras, Bambuddy); JPEG decoder |
 | `src/storage.cpp`, `src/backup.cpp`, `src/sdcard.cpp` | settings in NVS flash, SD backup, SD card |
 | `src/ui_*.cpp`, `src/saver.cpp`, `src/ui_theme.cpp` | user interface, screensaver, looks |
 | `src/printer_art.cpp` | drawn printer pictures and icons |
@@ -253,7 +254,7 @@ Third-party parts keep their own licenses:
 
 - Fonts: Inter, SIL Open Font License 1.1 (`licenses/Inter-OFL.txt`).
 - Icons: Google Material Icons, Apache License 2.0 (`licenses/MaterialIcons-Apache-2.0.txt`).
-- Libraries (downloaded at build time): LVGL (MIT), ArduinoJson (MIT).
+- Libraries (downloaded at build time): LVGL (MIT), ArduinoJson (MIT), ESP_NEW_JPEG (Espressif MIT License, only for Espressif chips).
 - Web installer: ESP Web Tools (Apache License 2.0), loaded from a CDN.
 
 Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality, Prusa Research, Snapmaker, Elegoo or Anycubic. All product names are trademarks of their owners.

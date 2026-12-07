@@ -9,22 +9,18 @@
 //   Klipper            the webcam's stream (MJPEG) or snapshot address, asked from Moonraker
 //   Elegoo Centauri    MJPEG on port 3031, switched on with an SDCP command
 //   Prusa              PrusaLink snapshots, again and again
-// One task (core 0, away from the UI) reads the pictures, decodes them with TJpgDec (from LVGL)
-// and scales them while decoding to the requested size, corrected for the panel's non-square
-// pixels. Pictures the display is too slow for wait at the printer: there is always only one
-// on its way to the UI.
+// One task (core 0, away from the UI) reads the pictures and decodes them (jpeg.cpp) to the
+// requested size. Pictures the display is too slow for wait at the printer: there is always
+// only one on its way to the UI.
 #include "model.h"
-#include "board.h"
 #include "http_util.h"
+#include "jpeg.h"
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <esp_heap_caps.h>
 #include <freertos/idf_additions.h>
-#include <lvgl.h>
-#include <libs/tjpgd/tjpgd.h>
 
 #define JPG_MAX      (2 * 1024 * 1024)
-#define PSRAM_SPARE  (256 * 1024)   // stays free for the printer connections and previews
 #define IDLE_MS      10000    // no data for this long: connection lost
 #define BAMBUDDY_MS  20000    // the same for Bambuddy: starting the video conversion takes a moment
 #define SNAP_MS      700      // snapshot cameras: one picture every ... ms
@@ -57,7 +53,7 @@ static struct {
   size_t        cap;
   uint32_t      frames;         // pictures shown so far
   uint8_t       bad;            // pictures in a row that could not be decoded
-  int           halfFor;        // memory was too short for pictures of this width: half the size
+  JpegPicture   pic;
   CamUrl        url[2];         // HTTP cameras: addresses to try
   uint8_t       urls;
   uint32_t      idleMs;         // no data for this long: connection lost
@@ -94,108 +90,6 @@ static bool reserve(size_t n) {
   return true;
 }
 
-// ---------------------------------------------------------------------
-//  JPEG decode, scaled on the fly (up or down) to the size of the view
-// ---------------------------------------------------------------------
-struct Dec {
-  const uint8_t* src;
-  size_t len, pos;
-  int srcW, srcH, outW, outH;
-  int boxW, boxH;         // source pixels averaged into one output pixel
-  uint16_t* px;
-  uint16_t* xmap;         // output column -> source column
-  uint32_t rested;        // millis() of the last break
-};
-
-static size_t jpgIn(JDEC* jd, uint8_t* buf, size_t n) {
-  Dec* d = (Dec*)jd->device;
-  size_t left = d->len - d->pos;
-  if (n > left) n = left;
-  if (buf) memcpy(buf, d->src + d->pos, n);
-  d->pos += n;
-  return n;
-}
-
-// one block (8 x 8 .. 16 x 16 pixels) of the picture: fill the output pixels that lie in it
-static int jpgOut(JDEC* jd, void* bmp, JRECT* r) {
-  Dec* d = (Dec*)jd->device;
-  if (!alive()) return 0;
-  // A big picture takes seconds. Without breaks the core's idle task would starve, and the
-  // task watchdog restarts the display after 5 s.
-  if (!r->left && millis() - d->rested > 200) {
-    vTaskDelay(pdMS_TO_TICKS(2));
-    d->rested = millis();
-  }
-  const uint8_t* px = (const uint8_t*)bmp;   // blue, green, red
-  const int w = r->right - r->left + 1, h = r->bottom - r->top + 1;
-  const int x0 = (r->left * d->outW + d->srcW - 1) / d->srcW;
-  for (int oy = (r->top * d->outH + d->srcH - 1) / d->srcH; oy < d->outH; oy++) {
-    int sy = oy * d->srcH / d->outH - r->top;
-    if (sy >= h) break;
-    const int y1 = min(sy + d->boxH, h);
-    uint16_t* out = d->px + (size_t)oy * d->outW;
-    for (int ox = x0; ox < d->outW; ox++) {
-      int sx = d->xmap[ox] - r->left;
-      if (sx >= w) break;
-      const int x1 = min(sx + d->boxW, w);
-      uint32_t sr = 0, sg = 0, sb = 0;
-      for (int y = sy; y < y1; y++) {
-        const uint8_t* p = px + (y * w + sx) * 3;
-        for (int x = sx; x < x1; x++, p += 3) { sb += p[0]; sg += p[1]; sr += p[2]; }
-      }
-      const uint32_t n = (y1 - sy) * (x1 - sx);
-      if (n > 1) { sr /= n; sg /= n; sb /= n; }
-      out[ox] = ((sr & 0xF8) << 8) | ((sg & 0xFC) << 3) | (sb >> 3);
-    }
-  }
-  return 1;
-}
-
-// size of a picture that fits into maxW x maxH with the right proportions on the glass
-static void fitSize(Dec& d, int maxW, int maxH) {
-  float hFromW = (float)maxW * d.srcH / (d.srcW * PIX_ASPECT);
-  if (hFromW <= maxH) { d.outW = maxW; d.outH = (int)hFromW; }
-  else { d.outH = maxH; d.outW = (int)((float)maxH * d.srcW * PIX_ASPECT / d.srcH); }
-  d.outW = constrain(d.outW, 1, SCREEN_W);
-  d.outH = constrain(d.outH, 1, SCREEN_H);
-}
-
-// picture into a new buffer (d.px, RGB565)
-static bool decodeJpeg(Dec& d, int maxW, int maxH) {
-  const size_t POOL = 8192;
-  uint8_t* pool = (uint8_t*)heap_caps_malloc(POOL + SCREEN_W * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!pool) { setMsg("Out of memory"); return false; }
-  d.xmap = (uint16_t*)(pool + POOL);
-  JDEC jd;
-  JRESULT rc = jd_prepare(&jd, jpgIn, pool, POOL, &d);
-  if (rc == JDR_OK) {
-    d.srcW = jd.width;
-    d.srcH = jd.height;
-    fitSize(d, maxW, maxH);
-    const size_t need = (size_t)d.outW * d.outH * 2;
-    if (job.halfFor != maxW && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > need + PSRAM_SPARE)
-      d.px = (uint16_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM);
-    if (!d.px) {   // memory is short (8 printers with previews): half the size, the UI enlarges it
-      job.halfFor = maxW;
-      fitSize(d, maxW / 2, maxH / 2);
-      d.px = (uint16_t*)heap_caps_malloc((size_t)d.outW * d.outH * 2, MALLOC_CAP_SPIRAM);
-    }
-    if (d.px) {
-      d.boxW = max(1, d.srcW / d.outW);
-      d.boxH = max(1, d.srcH / d.outH);
-      for (int x = 0; x < d.outW; x++) d.xmap[x] = x * d.srcW / d.outW;
-      rc = jd_decomp(&jd, jpgOut, 0);
-    }
-  }
-  heap_caps_free(pool);
-  if (rc == JDR_OK && d.px) return true;
-  if (rc == JDR_OK) setMsg("Out of memory");
-  else snprintf(job.msg, sizeof(job.msg), "Unsupported camera picture (%d)", (int)rc);
-  free(d.px);
-  d.px = nullptr;
-  return false;
-}
-
 // Decodes one received picture and hands it to the UI. False: stop reading from this camera.
 static bool showFrame(const uint8_t* jpg, size_t len) {
   for (;;) {   // the UI has not taken the previous picture yet
@@ -205,33 +99,37 @@ static bool showFrame(const uint8_t* jpg, size_t len) {
     if (!waiting) break;
     if (!pauseMs(10)) return false;
   }
+  JpegPicture& p = job.pic;
+  p.jpg = jpg;
+  p.len = len;
+  p.alive = alive;
   LOCK();
-  int maxW = camMaxW, maxH = camMaxH;
+  p.maxW = camMaxW;
+  p.maxH = camMaxH;
   UNLOCK();
-  Dec d = {};
-  d.src = jpg;
-  d.len = len;
   uint32_t t0 = millis();
-  d.rested = t0;
-  if (!decodeJpeg(d, maxW, maxH)) return alive() && ++job.bad < 3;   // one may be incomplete: try the next
+  if (!jpeg_decode(p)) {
+    setMsg(p.msg);
+    return alive() && ++job.bad < 3;   // one may be incomplete: try the next
+  }
   uint32_t t1 = millis();
   job.bad = 0;
   LOCK();
   bool ok = alive();
   if (ok) {
-    camPx = d.px;
-    camW = d.outW;
-    camH = d.outH;
+    camPx = p.px;
+    camW = p.w;
+    camH = p.h;
     camState = CAM_LIVE;
   }
   UNLOCK();
-  if (!ok) { free(d.px); return false; }
+  if (!ok) { free(p.px); return false; }
   job.logDecode += t1 - t0;
   if (!job.frames++ || t1 - job.logAt > 10000) {
     uint32_t n = job.frames - job.logFrames;
-    Serial.printf("[%s] camera: %d x %d (%u KB) shown as %d x %d, %.1f pictures/s, decoding %lu ms\n", job.pc.name, d.srcW,
-                  d.srcH, (unsigned)(len / 1024), d.outW, d.outH, job.frames > 1 ? n * 1000.0f / (t1 - job.logAt) : 0.0f,
-                  (unsigned long)(job.logDecode / n));
+    Serial.printf("[%s] camera: %d x %d (%u KB) shown as %d x %d, %.1f pictures/s, decoding %lu ms%s\n", job.pc.name,
+                  p.srcW, p.srcH, (unsigned)(len / 1024), p.w, p.h, job.frames > 1 ? n * 1000.0f / (t1 - job.logAt) : 0.0f,
+                  (unsigned long)(job.logDecode / n), p.fast ? "" : " (slow decoder)");
     job.logAt = t1;
     job.logFrames = job.frames;
     job.logDecode = 0;
