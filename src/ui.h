@@ -77,6 +77,8 @@ lv_obj_t* ui_title_right();          // container in the top bar for page button
 void ui_set_title(const char* text, bool back);   // kept for compatibility (no title row any more)
 bool ui_finished_visible(uint8_t slot);            // "Finished"/"Failed" not dismissed yet
 void ui_dismiss(uint8_t slot);                     // dismiss "Finished"/"Failed" -> printer counts as idle
+bool ui_plate(uint8_t slot);                       // Bambuddy waits for "plate cleared" (or it is being sent)
+bool ui_plate_new(uint8_t slot);                   // ... since less than a second
 
 // effective visual state of a printer
 JobState  ui_job(uint8_t slot);
@@ -127,6 +129,7 @@ lv_obj_t* ui_color_squares(lv_obj_t* parent, const PrinterState& s, int maxCount
 void cards_build(lv_obj_t* parent);
 void cards_update(uint8_t slot);
 void cards_update_thumb(uint8_t slot);
+void cards_blink();                  // from ui_tick: "Plate cleared" buttons
 
 // ---- detail (ui_detail.cpp) ----
 void detail_open(uint8_t slot);
@@ -138,6 +141,7 @@ void cmd_pause_resume(uint8_t slot);
 void cmd_stop(uint8_t slot);
 void cmd_light(uint8_t slot);
 void cmd_speed(uint8_t slot, int level);
+void cmd_plate_clear(uint8_t slot);   // tell Bambuddy that the plate is empty (asks first)
 
 // ---- pages (ui_pages.cpp) ----
 void page_filament_build(lv_obj_t* parent);
@@ -145,6 +149,7 @@ void ui_show_filament(uint8_t slot);   // open the Filament tab with this printe
 void page_filament_update();
 void page_history_build(lv_obj_t* parent);
 void page_settings_build(lv_obj_t* parent);
+void page_settings_tick();
 void settings_name_edit();           // dashboard name sheet
 void history_store(const HistoryEvent& e);
 int  history_remove_printer(const char* printer);   // removes all entries of one printer
@@ -168,5 +173,6 @@ extern bool g_docShots;   // "docs" command: clean top bar for documentation scr
 // ---- setup (ui_setup.cpp) ----
 void setup_wifi_open(bool firstRun);
 void setup_add_printer_open();
+void setup_bambuddy_open();
 void setup_printer_form(int slot, const Discovered* d);   // slot -1 = new
 void setup_tick();

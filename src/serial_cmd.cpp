@@ -17,7 +17,8 @@
 //   check IP      search one address for Creality / Prusa / Klipper / Elegoo printers
 //   theme N       look (0 Bambu Lab, 1 White, 2 Prusa, 3 Colorful), restarts
 //   set K V       bright 40-100, nmode 0-2, nfrom / nto hour, sbg file ("-" = standard, "*" = random),
-//                 soff 0|1 (screensaver: clock / screen off)
+//                 soff 0|1 (screensaver: clock / screen off), bbaddr / bbkey (Bambuddy address and
+//                 API key, "-" = none), bbask 0|1 (ask before a plate is confirmed)
 //   sdnew P / sdput P B64   write a file on the SD card (P like /backgrounds/x.jpg), in base64 pieces
 //   backup        write the SD backup now
 //   tap X Y [ms]  simulated finger press at X, Y (screen pixels, default 120 ms)
@@ -179,15 +180,26 @@ static void runCommand(char* cmd) {
     Serial.println("#OK restarting");
     delay(100);
     ESP.restart();
-  } else if (!strcmp(cmd, "set") && arg) {   // set bright|nmode|nfrom|nto|sbg|soff <value>
-    char key[12] = "", val[40] = "";
-    sscanf(arg, "%11s %39[^\n]", key, val);
+  } else if (!strcmp(cmd, "set") && arg) {   // set bright|nmode|nfrom|nto|sbg|soff|bbaddr|bbkey|bbask <value>
+    char key[12] = "", val[72] = "";
+    sscanf(arg, "%11s %71[^\n]", key, val);
     if (!strcmp(key, "bright")) g_set.bright = atoi(val);
     else if (!strcmp(key, "nmode")) g_set.nightMode = atoi(val);
     else if (!strcmp(key, "nfrom")) g_set.nightFrom = atoi(val);
     else if (!strcmp(key, "nto")) g_set.nightTo = atoi(val);
     else if (!strcmp(key, "soff")) g_set.saverOff = atoi(val) ? 1 : 0;
     else if (!strcmp(key, "sbg")) strlcpy(g_set.saverBg, strcmp(val, "-") ? val : "", sizeof(g_set.saverBg));
+    else if (!strcmp(key, "bbask")) g_set.bbAsk = atoi(val) ? 1 : 0;
+    else if (!strcmp(key, "bbaddr") || !strcmp(key, "bbkey")) {
+      bool addr = key[2] == 'a', none = !strcmp(val, "-");
+      char h[64];
+      uint16_t p = 0;
+      if (addr && !none && !bambuddy_parse(val, h, sizeof(h), p)) { Serial.println("#ERR no usable address"); return; }
+      if (!addr) strlcpy(g_set.bbKey, none ? "" : val, sizeof(g_set.bbKey));
+      else if (none) g_set.bbAddr[0] = 0;
+      else snprintf(g_set.bbAddr, sizeof(g_set.bbAddr), "%s:%u", h, p);
+      bambuddy_apply();
+    }
     else { Serial.println("#ERR unknown setting"); return; }
     storage_save_settings();
   } else if ((!strcmp(cmd, "sdnew") || !strcmp(cmd, "sdput")) && arg) {   // sdnew <path> / sdput <path> <base64>
@@ -215,7 +227,8 @@ static void runCommand(char* cmd) {
     uint8_t* t = sd_read(full, len, 32768);
     if (!t) { Serial.println("#ERR not found"); return; }
     for (char* l = strtok((char*)t, "\n"); l; l = strtok(nullptr, "\n"))
-      if (!strstr(l, "\"pass\"") && !strstr(l, "\"code\"") && !strstr(l, "\"secret\"") && !strstr(l, "\"serial\""))
+      if (!strstr(l, "\"pass\"") && !strstr(l, "\"code\"") && !strstr(l, "\"secret\"") && !strstr(l, "\"serial\"") &&
+          !strstr(l, "\"bbkey\""))
         Serial.printf("#T %s\n", l);
     free(t);
   } else if (!strcmp(cmd, "check") && arg) {   // check <ip>: is a Creality / Prusa printer there?

@@ -144,6 +144,8 @@ void setup() {
   moonraker_start();
   elegoo_start();
   anycubic_start();
+  bambuddy_apply();
+  bambuddy_start();
   discover_start();
   thumb_start();
   Serial.printf("Free internal %u, PSRAM %u\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL),

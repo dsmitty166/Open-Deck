@@ -4,7 +4,7 @@
 //  No personal data here: WiFi and printers are entered on the touchscreen.
 // =====================================================================
 
-#define FW_VERSION    "0.5.0"
+#define FW_VERSION    "0.5.0-bambutton"
 
 // Firmware update over WiFi: the display shows up in the Arduino IDE under
 // Tools -> Port as a network port with this name.

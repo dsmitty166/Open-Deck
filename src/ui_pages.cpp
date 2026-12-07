@@ -596,6 +596,21 @@ void settings_name_edit() {
   lv_obj_add_event_cb(kb, nameSave, LV_EVENT_READY, nullptr);
 }
 
+// Bambuddy: the connection state changes while the page is open
+static lv_obj_t* bbLbl = nullptr;
+static void bbLblDeleted(lv_event_t*) { bbLbl = nullptr; }
+static void bbSetup(lv_event_t*) { setup_bambuddy_open(); }
+static void bbAskChanged(lv_event_t* e) {
+  g_set.bbAsk = lv_obj_has_state((lv_obj_t*)lv_event_get_target(e), LV_STATE_CHECKED) ? 1 : 0;
+  storage_save_settings();
+}
+void page_settings_tick() {
+  if (!bbLbl) return;
+  char b[160];
+  bambuddy_info(b, sizeof(b));
+  ui_set_text(bbLbl, b);
+}
+
 void page_settings_build(lv_obj_t* parent) {
   lv_obj_t* list = lv_obj_create(parent);
   lv_obj_remove_style_all(list);
@@ -646,6 +661,32 @@ void page_settings_build(lv_obj_t* parent) {
   lv_obj_t* hint = ui_label(r, F12, C_FAINT, "Hold the " "\xE2\xA0\xBF" " dots on a card to reorder");
   lv_label_set_text(hint, "Tip: hold the 6 dots on a printer card and drag it to reorder.");
   lv_obj_align(hint, LV_ALIGN_RIGHT_MID, 0, 0);
+
+  // ---- Bambuddy ----
+  s = section(list, ICO_CHECK_CIRCLE, "Bambuddy: plate-clear button");
+  r = row(s, 40);
+  bbLbl = ui_label(r, F14, C_DIM, "");
+  lv_obj_set_width(bbLbl, 600);
+  lv_label_set_long_mode(bbLbl, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(bbLbl, lv_font_get_line_height(F14));   // one line, "..."
+  lv_obj_align(bbLbl, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_add_event_cb(bbLbl, bbLblDeleted, LV_EVENT_DELETE, nullptr);
+  page_settings_tick();
+  btn = ui_button(r, g_set.bbAddr[0] ? "Change" : "Set up", C_GREEN, false);
+  lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_add_event_cb(btn, bbSetup, LV_EVENT_CLICKED, nullptr);
+  if (g_set.bbAddr[0]) {
+    r = row(s, 44);
+    l = ui_label(r, F14, C_DIM, "Ask before a plate is confirmed (Bambuddy then starts the next print)");
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t* ask = lv_switch_create(r);
+    lv_obj_set_size(ask, 64, 34);
+    lv_obj_align(ask, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_set_style_bg_color(ask, C_PANEL2, 0);
+    lv_obj_set_style_bg_color(ask, C_GREEN, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    if (g_set.bbAsk) lv_obj_add_state(ask, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(ask, bbAskChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+  }
 
   // ---- Display ----
   s = section(list, ICO_SCHEDULE, "Display & Time");

@@ -50,7 +50,7 @@ bool ui_resin(uint8_t s) {
 void ui_dismiss(uint8_t s) {
   g_ack[s] = jobKey(s);
   storage_save_ack(s);
-  cards_update(s);
+  if (curTab == TAB_PRINTERS) cards_update(s);   // on other pages the cards do not exist
   detail_update(s);
 }
 JobState ui_job(uint8_t s) {
@@ -59,6 +59,13 @@ JobState ui_job(uint8_t s) {
   if ((j == ST_FINISH || j == ST_FAILED) && !ui_finished_visible(s)) return ST_IDLE;
   return j;
 }
+
+bool ui_plate(uint8_t s) { return g_snap[s].plate != PLATE_OK && !jobActive(ui_job(s)); }
+
+// "Plate cleared" takes the place of "Dismiss" or "Pause": a finger that was already on its way
+// to one of those must not start a print onto a full plate
+static uint32_t plateSince[MAX_PRINTERS];
+bool ui_plate_new(uint8_t s) { return millis() - plateSince[s] < 1000; }
 
 lv_color_t ui_state_color(uint8_t s) {
   switch (ui_job(s)) {
@@ -383,6 +390,23 @@ void ui_tick() {
     filamentDirty = false;
     page_filament_update();
   }
+
+  // ---- Bambuddy: "Plate cleared" button, answer to a press ----
+  static bool plateShown[MAX_PRINTERS];
+  for (uint8_t i = 0; i < MAX_PRINTERS; i++) {
+    if (ui_plate(i) && !plateShown[i]) plateSince[i] = millis();
+    plateShown[i] = ui_plate(i);
+    bool ok;
+    const char* msg;
+    if (!bambuddy_result(i, ok, msg) || !g_snapUsed[i]) continue;
+    char t[112];
+    snprintf(t, sizeof(t), "%s: %s", g_snapCfg[i].name, msg);
+    ui_toast(t);
+    JobState j = ui_job(i);
+    if (ok && (j == ST_FINISH || j == ST_FAILED)) ui_dismiss(i);   // the print has been taken off
+  }
+  if (curTab == TAB_PRINTERS) cards_blink();
+  if (curTab == TAB_SETTINGS) page_settings_tick();
 
   // ---- history ----
   HistoryEvent ev;

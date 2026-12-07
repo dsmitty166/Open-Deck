@@ -6,6 +6,7 @@
 //   finished             : model image + check mark + finish time, "Dismiss" button
 //   wrong access code    : lock symbol, "Edit printer" button
 //   idle / offline       : drawing of the printer / WiFi symbol, temperatures
+//   plate not cleared    : (Bambuddy, not while printing) blinking "Plate cleared" button
 // Finished / failed stay until dismissed; the printer then counts as idle.
 // Drag: press and hold the 6 dots at the top of a card. New printers: Settings.
 #include "ui.h"
@@ -22,6 +23,9 @@
 #define BELOW_Y  (RING_Y + RING + 10)         // area below the ring
 #define TEMPS_Y  (CARD_H - 72)
 
+// button below the ring
+enum Act : uint8_t { ACT_NONE, ACT_RESUME, ACT_EDIT, ACT_PLATE, ACT_DISMISS };
+
 struct Card {
   lv_obj_t *card = nullptr, *name, *state, *wifi, *more, *handle;
   lv_obj_t *ring, *ringBox, *img, *art, *pct, *sym, *symTxt, *symSub;
@@ -32,6 +36,8 @@ struct Card {
   lv_obj_t *nozIco, *bedIco, *nozCap, *bedCap, *amsCap;   // resin printers: other icons and captions
   int8_t   resin = -1;                                    // what the cells show now (-1 not set)
   int8_t   pos = -1;
+  Act      actKind = ACT_NONE;                            // what the button does now
+  bool     actLit = false;                                // blinking: bright phase
 };
 
 static Card      cards[MAX_PRINTERS];
@@ -149,13 +155,24 @@ static void amsClick(lv_event_t* e) { ui_show_filament((uint8_t)(intptr_t)lv_eve
 static void moreClick(lv_event_t* e) {
   printer_menu((uint8_t)(intptr_t)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
 }
-// button below the ring: Resume / Dismiss / Edit printer, depending on the state
+// button below the ring: Resume / Edit printer / Plate cleared / Dismiss, depending on the state
+static Act actFor(uint8_t s) {
+  JobState j = ui_job(s);
+  if (j == ST_PAUSE) return ACT_RESUME;
+  if (!ui_online(s) && g_snap[s].conn == CONN_AUTH) return ACT_EDIT;
+  if (ui_plate(s)) return ACT_PLATE;
+  if (j == ST_FINISH || j == ST_FAILED) return ACT_DISMISS;
+  return ACT_NONE;
+}
 static void actClick(lv_event_t* e) {
   uint8_t s = (uint8_t)(intptr_t)lv_event_get_user_data(e);
-  JobState j = ui_job(s);
-  if (j == ST_PAUSE) cmd_pause_resume(s);
-  else if (j == ST_FINISH || j == ST_FAILED) ui_dismiss(s);
-  else if (g_snap[s].conn == CONN_AUTH) setup_printer_form(s, nullptr);
+  switch (cards[s].actKind) {
+    case ACT_RESUME:  cmd_pause_resume(s); break;
+    case ACT_EDIT:    setup_printer_form(s, nullptr); break;
+    case ACT_DISMISS: ui_dismiss(s); break;
+    case ACT_PLATE:   cmd_plate_clear(s); break;
+    default: break;
+  }
 }
 
 static void handleEvent(lv_event_t* e) {
@@ -432,11 +449,13 @@ void cards_update(uint8_t s) {
   // printer details only for printing / idle / offline (simpler otherwise)
   show(c.temps, !(fin || j == ST_PAUSE || j == ST_FAILED || auth));
 
-  // action button: paused -> Resume, finished / failed -> Dismiss, wrong code -> Edit
+  // action button
+  Act kind = c.actKind = actFor(s);
   const char* act = nullptr;
-  if (j == ST_PAUSE) act = ICO_PLAY " Resume";
-  else if (fin || j == ST_FAILED) act = ICO_CHECK " Dismiss";
-  else if (auth) act = ICO_EDIT " Edit printer";
+  if (kind == ACT_RESUME) act = ICO_PLAY " Resume";
+  else if (kind == ACT_EDIT) act = ICO_EDIT " Edit printer";
+  else if (kind == ACT_PLATE) act = st.plate == PLATE_SENDING ? "Sending..." : ICO_CHECK " Plate cleared";
+  else if (kind == ACT_DISMISS) act = ICO_CHECK " Dismiss";
   show(c.act, act != nullptr);
   if (act) {
     ui_set_text(c.actLbl, act);
@@ -500,7 +519,7 @@ void cards_update(uint8_t s) {
   lv_color_t sc = col;
   if (j == ST_PAUSE)        { sym = ICO_PAUSE;   txt = "PAUSED"; }
   else if (j == ST_FAILED)  { sym = ICO_WARNING; txt = "FAILED"; sub = "Check printer"; }
-  else if (j == ST_IDLE)    { sym = ICO_PRINT;   txt = "READY";  sc = C_DIM; }
+  else if (j == ST_IDLE)    { sym = ICO_PRINT;   txt = ui_plate(s) ? "CLEAR PLATE" : "READY";  sc = C_DIM; }
   else if (!on)             { sym = auth ? ICO_LOCK : ICO_WIFI_OFF;
                               txt = auth ? ui_state_text(s) : (st.conn == CONN_CONNECTING ? "CONNECTING" : "OFFLINE");
                               if (auth && printer_brand(s) == BRAND_ANYCUBIC) sub = "Turn on at printer"; }
@@ -551,4 +570,18 @@ void cards_update(uint8_t s) {
   if (!on) ok = false;
   ui_set_text(c.amsV, ok ? b : "\xE2\x80\x94");
   lv_obj_set_style_bg_color(c.amsDot, ok ? lv_color_hex(tc) : C_PANEL, 0);
+}
+
+// "Plate cleared" buttons blink, like the LED of a BamButton (only on the Printers page)
+void cards_blink() {
+  bool phase = (millis() / 600) & 1;
+  for (uint8_t s = 0; s < MAX_PRINTERS; s++) {
+    Card& c = cards[s];
+    if (!c.card) continue;
+    bool lit = phase && c.actKind == ACT_PLATE && g_snap[s].plate == PLATE_WAITING;
+    if (lit == c.actLit) continue;
+    c.actLit = lit;
+    lv_obj_set_style_bg_color(c.act, lit ? C_GREEN : C_PANEL2, 0);
+    lv_obj_set_style_text_color(c.actLbl, lit ? lv_color_white() : C_TEXT, 0);
+  }
 }
