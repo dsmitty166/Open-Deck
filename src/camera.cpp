@@ -1,9 +1,19 @@
-// Camera snapshot over the printer's local camera port (6000, TLS, LAN access code):
-// after an 80-byte login the printer streams JPEG frames, each with a 16-byte header.
-// We take one frame, decode it with TJpgDec (from LVGL) and scale it while decoding
-// to the requested size, corrected for the panel's non-square pixels.
+// Live camera view of one printer (opened from the detail page). Cameras that send JPEG
+// pictures are supported; H.264 video (Bambu X1 / H2 / P2S, Creality K2 / SparkX, Elegoo resin,
+// Anycubic) is too heavy to decode on this chip.
+//   Bambu Lab A1 / P1  port 6000, TLS, LAN access code: after an 80-byte login the printer
+//                      keeps sending JPEG pictures, each with a 16-byte header
+//   Creality K1        MJPEG streamer on port 8080
+//   Klipper            the webcam's stream (MJPEG) or snapshot address, asked from Moonraker
+//   Elegoo Centauri    MJPEG on port 3031, switched on with an SDCP command
+//   Prusa              PrusaLink snapshots, again and again
+// One task (core 0, away from the UI) reads the pictures, decodes them with TJpgDec (from LVGL)
+// and scales them while decoding to the requested size, corrected for the panel's non-square
+// pixels. Pictures the display is too slow for wait at the printer: there is always only one
+// on its way to the UI.
 #include "model.h"
-#include <WiFi.h>
+#include "board.h"
+#include "http_util.h"
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <esp_heap_caps.h>
@@ -11,20 +21,85 @@
 #include <lvgl.h>
 #include <libs/tjpgd/tjpgd.h>
 
-static volatile int camState = 0;          // 0 idle, 1 busy, 2 ready, 3 failed
-static char         camMsg[64];
-static uint16_t*    camPx = nullptr;       // RGB565, owned by the UI after camera_take()
-static int          camW, camH;
-static int          reqSlot, reqMaxW, reqMaxH;
+#define JPG_MAX      (2 * 1024 * 1024)
+#define PSRAM_SPARE  (256 * 1024)   // stays free for the printer connections and previews
+#define IDLE_MS      10000    // no data for this long: connection lost
+#define SNAP_MS      700      // snapshot cameras: one picture every ... ms
+#define RETRY_MS     2000     // connection lost: next attempt
+#define MAX_RETRIES  5
 
 // ---------------------------------------------------------------------
-//  JPEG decode with on-the-fly downscaling (box average)
+//  Shared with the UI (LOCK / UNLOCK)
+// ---------------------------------------------------------------------
+static volatile uint32_t camGen = 0;   // changes when a view is opened or closed: the task gives up the old one
+static int        camSlot = -1;        // -1: no view open
+static int        camMaxW, camMaxH;
+static CamState   camState = CAM_LOADING;
+static char       camMsg[64];
+static uint16_t*  camPx = nullptr;     // newest picture (RGB565), not yet taken by the UI
+static int        camW, camH;
+static TaskHandle_t camTaskH = nullptr;
+
+// ---------------------------------------------------------------------
+//  The view the task is working on (only used by the task)
+// ---------------------------------------------------------------------
+struct CamUrl { char host[64]; uint16_t port; char path[128]; };
+static struct {
+  uint32_t      gen;
+  uint8_t       slot, brand;
+  PrinterConfig pc;
+  char          secret[48];
+  char          msg[64];        // why it does not work
+  uint8_t*      jpg;            // the picture being received
+  size_t        cap;
+  uint32_t      frames;         // pictures shown so far
+  uint8_t       bad;            // pictures in a row that could not be decoded
+  int           halfFor;        // memory was too short for pictures of this width: half the size
+  CamUrl        url[4];         // HTTP cameras: addresses to try
+  uint8_t       urls;
+  uint32_t      logAt, logFrames, logDecode;
+} job;
+
+static bool alive() { return camGen == job.gen; }
+static void setMsg(const char* m) { strlcpy(job.msg, m, sizeof(job.msg)); }
+
+// waits; false when the view was closed meanwhile
+static bool pauseMs(uint32_t ms) {
+  uint32_t t0 = millis();
+  while (alive() && millis() - t0 < ms) vTaskDelay(pdMS_TO_TICKS(5));
+  return alive();
+}
+
+static void report(CamState st) {
+  LOCK();
+  if (alive()) {
+    camState = st;
+    strlcpy(camMsg, job.msg, sizeof(camMsg));
+  }
+  UNLOCK();
+}
+
+static bool reserve(size_t n) {
+  if (n <= job.cap) return true;
+  size_t cap = max(n + n / 4, (size_t)65536);
+  uint8_t* p = n <= JPG_MAX ? (uint8_t*)heap_caps_realloc(job.jpg, cap, MALLOC_CAP_SPIRAM) : nullptr;
+  if (!p) { setMsg("Out of memory"); return false; }
+  job.jpg = p;
+  job.cap = cap;
+  return true;
+}
+
+// ---------------------------------------------------------------------
+//  JPEG decode, scaled on the fly (up or down) to the size of the view
 // ---------------------------------------------------------------------
 struct Dec {
   const uint8_t* src;
   size_t len, pos;
   int srcW, srcH, outW, outH;
-  uint32_t* sum;      // r, g, b, count per output pixel
+  int boxW, boxH;         // source pixels averaged into one output pixel
+  uint16_t* px;
+  uint16_t* xmap;         // output column -> source column
+  uint32_t rested;        // millis() of the last break
 };
 
 static size_t jpgIn(JDEC* jd, uint8_t* buf, size_t n) {
@@ -36,237 +111,465 @@ static size_t jpgIn(JDEC* jd, uint8_t* buf, size_t n) {
   return n;
 }
 
+// one block (8 x 8 .. 16 x 16 pixels) of the picture: fill the output pixels that lie in it
 static int jpgOut(JDEC* jd, void* bmp, JRECT* r) {
   Dec* d = (Dec*)jd->device;
-  const uint8_t* p = (const uint8_t*)bmp;   // RGB888
-  for (int y = r->top; y <= r->bottom; y++) {
-    int oy = y * d->outH / d->srcH;
-    for (int x = r->left; x <= r->right; x++, p += 3) {
-      int ox = x * d->outW / d->srcW;
-      uint32_t* s = d->sum + (oy * d->outW + ox) * 4;
-      s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+  if (!alive()) return 0;
+  // A big picture takes seconds. Without breaks the core's idle task would starve, and the
+  // task watchdog restarts the display after 5 s.
+  if (!r->left && millis() - d->rested > 200) {
+    vTaskDelay(pdMS_TO_TICKS(2));
+    d->rested = millis();
+  }
+  const uint8_t* px = (const uint8_t*)bmp;   // blue, green, red
+  const int w = r->right - r->left + 1, h = r->bottom - r->top + 1;
+  const int x0 = (r->left * d->outW + d->srcW - 1) / d->srcW;
+  for (int oy = (r->top * d->outH + d->srcH - 1) / d->srcH; oy < d->outH; oy++) {
+    int sy = oy * d->srcH / d->outH - r->top;
+    if (sy >= h) break;
+    const int y1 = min(sy + d->boxH, h);
+    uint16_t* out = d->px + (size_t)oy * d->outW;
+    for (int ox = x0; ox < d->outW; ox++) {
+      int sx = d->xmap[ox] - r->left;
+      if (sx >= w) break;
+      const int x1 = min(sx + d->boxW, w);
+      uint32_t sr = 0, sg = 0, sb = 0;
+      for (int y = sy; y < y1; y++) {
+        const uint8_t* p = px + (y * w + sx) * 3;
+        for (int x = sx; x < x1; x++, p += 3) { sb += p[0]; sg += p[1]; sr += p[2]; }
+      }
+      const uint32_t n = (y1 - sy) * (x1 - sx);
+      if (n > 1) { sr /= n; sg /= n; sb /= n; }
+      out[ox] = ((sr & 0xF8) << 8) | ((sg & 0xFC) << 3) | (sb >> 3);
     }
   }
   return 1;
 }
 
-static bool decodeJpeg(const uint8_t* jpg, size_t len, int maxW, int maxH) {
-  Dec d = { jpg, len, 0, 0, 0, 0, 0, nullptr };
-  void* pool = heap_caps_malloc(8192, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!pool) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
-  JDEC jd;
-  JRESULT rc = jd_prepare(&jd, jpgIn, pool, 8192, &d);
-  if (rc != JDR_OK) {
-    heap_caps_free(pool);
-    snprintf(camMsg, sizeof(camMsg), "Unsupported image (%d)", (int)rc);
-    return false;
-  }
-  d.srcW = jd.width;
-  d.srcH = jd.height;
-  // output size: fit into maxW x maxH, keeping the picture's proportions on the glass
+// size of a picture that fits into maxW x maxH with the right proportions on the glass
+static void fitSize(Dec& d, int maxW, int maxH) {
   float hFromW = (float)maxW * d.srcH / (d.srcW * PIX_ASPECT);
   if (hFromW <= maxH) { d.outW = maxW; d.outH = (int)hFromW; }
   else { d.outH = maxH; d.outW = (int)((float)maxH * d.srcW * PIX_ASPECT / d.srcH); }
-  d.sum = (uint32_t*)heap_caps_calloc((size_t)d.outW * d.outH * 4, 4, MALLOC_CAP_SPIRAM);
-  if (!d.sum) { heap_caps_free(pool); strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
-  rc = jd_decomp(&jd, jpgOut, 0);
-  heap_caps_free(pool);
-  if (rc != JDR_OK) {
-    free(d.sum);
-    snprintf(camMsg, sizeof(camMsg), "Image error (%d)", (int)rc);
-    return false;
-  }
-  uint16_t* px = (uint16_t*)heap_caps_malloc((size_t)d.outW * d.outH * 2, MALLOC_CAP_SPIRAM);
-  if (px) {
-    for (int i = 0; i < d.outW * d.outH; i++) {
-      uint32_t* s = d.sum + i * 4;
-      uint32_t n = s[3] ? s[3] : 1;
-      uint8_t r = s[0] / n, g = s[1] / n, b = s[2] / n;
-      px[i] = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+  d.outW = constrain(d.outW, 1, SCREEN_W);
+  d.outH = constrain(d.outH, 1, SCREEN_H);
+}
+
+// picture into a new buffer (d.px, RGB565)
+static bool decodeJpeg(Dec& d, int maxW, int maxH) {
+  const size_t POOL = 8192;
+  uint8_t* pool = (uint8_t*)heap_caps_malloc(POOL + SCREEN_W * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!pool) { setMsg("Out of memory"); return false; }
+  d.xmap = (uint16_t*)(pool + POOL);
+  JDEC jd;
+  JRESULT rc = jd_prepare(&jd, jpgIn, pool, POOL, &d);
+  if (rc == JDR_OK) {
+    d.srcW = jd.width;
+    d.srcH = jd.height;
+    fitSize(d, maxW, maxH);
+    const size_t need = (size_t)d.outW * d.outH * 2;
+    if (job.halfFor != maxW && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > need + PSRAM_SPARE)
+      d.px = (uint16_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM);
+    if (!d.px) {   // memory is short (8 printers with previews): half the size, the UI enlarges it
+      job.halfFor = maxW;
+      fitSize(d, maxW / 2, maxH / 2);
+      d.px = (uint16_t*)heap_caps_malloc((size_t)d.outW * d.outH * 2, MALLOC_CAP_SPIRAM);
+    }
+    if (d.px) {
+      d.boxW = max(1, d.srcW / d.outW);
+      d.boxH = max(1, d.srcH / d.outH);
+      for (int x = 0; x < d.outW; x++) d.xmap[x] = x * d.srcW / d.outW;
+      rc = jd_decomp(&jd, jpgOut, 0);
     }
   }
-  free(d.sum);
-  if (!px) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
-  camPx = px;
-  camW = d.outW;
-  camH = d.outH;
-  return true;
+  heap_caps_free(pool);
+  if (rc == JDR_OK && d.px) return true;
+  if (rc == JDR_OK) setMsg("Out of memory");
+  else snprintf(job.msg, sizeof(job.msg), "Unsupported camera picture (%d)", (int)rc);
+  free(d.px);
+  d.px = nullptr;
+  return false;
+}
+
+// Decodes one received picture and hands it to the UI. False: stop reading from this camera.
+static bool showFrame(const uint8_t* jpg, size_t len) {
+  for (;;) {   // the UI has not taken the previous picture yet
+    LOCK();
+    bool waiting = camPx != nullptr;
+    UNLOCK();
+    if (!waiting) break;
+    if (!pauseMs(10)) return false;
+  }
+  LOCK();
+  int maxW = camMaxW, maxH = camMaxH;
+  UNLOCK();
+  Dec d = {};
+  d.src = jpg;
+  d.len = len;
+  uint32_t t0 = millis();
+  d.rested = t0;
+  if (!decodeJpeg(d, maxW, maxH)) return alive() && ++job.bad < 3;   // one may be incomplete: try the next
+  uint32_t t1 = millis();
+  job.bad = 0;
+  LOCK();
+  bool ok = alive();
+  if (ok) {
+    camPx = d.px;
+    camW = d.outW;
+    camH = d.outH;
+    camState = CAM_LIVE;
+  }
+  UNLOCK();
+  if (!ok) { free(d.px); return false; }
+  job.logDecode += t1 - t0;
+  if (!job.frames++ || t1 - job.logAt > 10000) {
+    uint32_t n = job.frames - job.logFrames;
+    Serial.printf("[%s] camera: %d x %d (%u KB) shown as %d x %d, %.1f pictures/s, decoding %lu ms\n", job.pc.name, d.srcW,
+                  d.srcH, (unsigned)(len / 1024), d.outW, d.outH, job.frames > 1 ? n * 1000.0f / (t1 - job.logAt) : 0.0f,
+                  (unsigned long)(job.logDecode / n));
+    job.logAt = t1;
+    job.logFrames = job.frames;
+    job.logDecode = 0;
+  }
+  return pauseMs(20);   // time for the other tasks on this core
 }
 
 // ---------------------------------------------------------------------
-//  Fetch one frame
+//  Bambu Lab A1 / P1: port 6000
 // ---------------------------------------------------------------------
-static bool readN(WiFiClientSecure& c, uint8_t* buf, size_t n, uint32_t timeoutMs) {
+static bool readN(WiFiClientSecure& c, uint8_t* buf, size_t n) {
   size_t got = 0;
   uint32_t t0 = millis();
-  while (got < n) {
+  while (got < n && alive()) {
     int av = c.available();
     if (av > 0) {
       int r = c.read(buf + got, min((size_t)av, n - got));
       if (r > 0) { got += r; t0 = millis(); }
     } else {
-      if (!c.connected() || millis() - t0 > timeoutMs) return false;
+      if (!c.connected() || millis() - t0 > IDLE_MS) return false;
       vTaskDelay(pdMS_TO_TICKS(5));
     }
   }
-  return true;
+  return got == n;
 }
 
-static bool fetchFrame(const PrinterConfig& pc) {
+static void bambuCamera() {
   IPAddress ip;
-  if (!ip.fromString(pc.ip)) { strlcpy(camMsg, "Invalid IP address", sizeof(camMsg)); return false; }
+  if (!ip.fromString(job.pc.ip)) { setMsg("Invalid IP address"); return; }
   WiFiClientSecure c;
   c.setInsecure();   // self-signed printer certificate
-  if (!c.connect(ip, 6000, 5000)) { strlcpy(camMsg, "Camera not reachable", sizeof(camMsg)); return false; }
+  c.setHandshakeTimeout(8);
+  if (!c.connect(ip, 6000, 5000)) { setMsg("Camera not reachable"); return; }
   uint8_t auth[80] = {};
   auth[0] = 0x40;          // payload size
   auth[5] = 0x30;          // 0x3000: login
   strlcpy((char*)auth + 16, "bblp", 32);
-  strlcpy((char*)auth + 48, pc.code, 32);
+  strlcpy((char*)auth + 48, job.pc.code, 32);
   c.write(auth, sizeof(auth));
-  bool ok = false;
-  for (int tries = 0; tries < 3 && !ok; tries++) {   // first frame may be incomplete: take one of the next
+  for (;;) {
     uint8_t hdr[16];
-    if (!readN(c, hdr, 16, 6000)) { strlcpy(camMsg, "No picture from the camera", sizeof(camMsg)); break; }
+    if (!readN(c, hdr, 16)) { setMsg("No picture from the camera"); break; }
     uint32_t size = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
-    if (size < 100 || size > 4 * 1024 * 1024) {
+    if (size < 100 || size > JPG_MAX) {
       // H2 / X1 series answer with an error here: their camera is an RTSPS video stream
-      strlcpy(camMsg, "No snapshot camera on this printer model", sizeof(camMsg));
+      setMsg("This printer's camera sends H.264 video - not supported");
       break;
     }
-    uint8_t* jpg = (uint8_t*)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
-    if (!jpg) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); break; }
-    if (readN(c, jpg, size, 6000) && jpg[0] == 0xFF && jpg[1] == 0xD8) ok = decodeJpeg(jpg, size, reqMaxW, reqMaxH);
-    free(jpg);
+    if (!reserve(size)) break;
+    if (!readN(c, job.jpg, size)) { setMsg("No picture from the camera"); break; }
+    if (!showFrame(job.jpg, size)) break;
   }
   c.stop();
-  return ok;
-}
-
-// Creality K1 series (and others with an MJPEG streamer): one JPEG from port 8080.
-// K2 and SparkX only offer a WebRTC video stream (H.264): too heavy to decode here.
-// Prusa: PrusaLink's camera snapshot, when a camera is connected locally and sends JPEG.
-static bool fetchHttpSnapshot(const PrinterConfig& pc, uint8_t brand, const char* secret) {
-  const size_t MAXN = 1024 * 1024;
-  uint8_t* jpg = (uint8_t*)heap_caps_malloc(MAXN, MALLOC_CAP_SPIRAM);
-  if (!jpg) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
-  size_t n = 0;
-  int st = brand == BRAND_CREALITY
-               ? http_request(pc.ip, 8080, "GET", "/?action=snapshot", "", "", jpg, MAXN, &n, nullptr, 0, 6000)
-               : http_request(pc.ip, 80, "GET", "/api/v1/cameras/snap", pc.serial, secret, jpg, MAXN, &n, nullptr, 0, 8000);
-  bool ok = false;
-  if (st == 200 && n > 100 && jpg[0] == 0xFF && jpg[1] == 0xD8) ok = decodeJpeg(jpg, n, reqMaxW, reqMaxH);
-  else if (st < 0 && brand == BRAND_CREALITY) strlcpy(camMsg, "This printer only streams video - no snapshot", sizeof(camMsg));
-  else if (st == 200) strlcpy(camMsg, "Camera picture format not supported", sizeof(camMsg));
-  else strlcpy(camMsg, "No camera found on this printer", sizeof(camMsg));
-  free(jpg);
-  return ok;
-}
-
-// Snapmaker U1 / Klipper: Moonraker tells the snapshot URL of the first webcam
-// (usually "/webcam/?action=snapshot" on the web server, port 80)
-static bool fetchMoonrakerSnapshot(const PrinterConfig& pc, uint8_t slot, const char* secret) {
-  uint16_t mport = moonraker_port(slot);
-  if (!mport) { strlcpy(camMsg, "Printer not connected yet", sizeof(camMsg)); return false; }
-  const size_t MAXN = 1024 * 1024;
-  uint8_t* buf = (uint8_t*)heap_caps_malloc(MAXN, MALLOC_CAP_SPIRAM);
-  if (!buf) { strlcpy(camMsg, "Out of memory", sizeof(camMsg)); return false; }
-  size_t n = 0;
-  char url[160] = "";
-  int st = http_request(pc.ip, mport, "GET", "/server/webcams/list", "", secret, buf, MAXN - 1, &n, nullptr, 0, 4000);
-  if (st == 200) {
-    buf[n] = 0;
-    JsonDocument doc;
-    if (!deserializeJson(doc, (const char*)buf, n))
-      for (JsonObjectConst w : doc["result"]["webcams"].as<JsonArrayConst>()) {
-        if (!(w["enabled"] | true)) continue;
-        strlcpy(url, w["snapshot_url"] | "", sizeof(url));
-        if (url[0]) break;
-      }
-  }
-  if (!url[0]) strlcpy(url, "/webcam/?action=snapshot", sizeof(url));
-  // "http://host:port/path" or "/path" (same host, web server on port 80)
-  char host[64];
-  strlcpy(host, pc.ip, sizeof(host));
-  uint16_t port = 80;
-  const char* path = url;
-  if (!strncmp(url, "http://", 7)) {
-    const char* h = url + 7;
-    const char* sl = strchr(h, '/');
-    size_t hl = sl ? (size_t)(sl - h) : strlen(h);
-    char hp[64];
-    strlcpy(hp, h, min(sizeof(hp), hl + 1));
-    char* col = strchr(hp, ':');
-    if (col) { *col = 0; port = (uint16_t)atoi(col + 1); }
-    if (hp[0] && strcmp(hp, "localhost") && strcmp(hp, "127.0.0.1")) strlcpy(host, hp, sizeof(host));
-    path = sl ? sl : "/";
-  }
-  n = 0;
-  st = http_request(host, port, "GET", path, "", "", buf, MAXN, &n, nullptr, 0, 6000);
-  bool ok = false;
-  if (st == 200 && n > 100 && buf[0] == 0xFF && buf[1] == 0xD8) ok = decodeJpeg(buf, n, reqMaxW, reqMaxH);
-  else if (st == 200) strlcpy(camMsg, "This camera only streams video - no snapshot", sizeof(camMsg));
-  else strlcpy(camMsg, "No camera found on this printer", sizeof(camMsg));
-  Serial.printf("[%s] camera: %s:%u%s -> %d\n", pc.name, host, port, path, st);
-  free(buf);
-  return ok;
-}
-
-static void camTask(void*) {
-  PrinterConfig pc;
-  uint8_t brand;
-  char secret[48];
-  LOCK();
-  pc = g_slots[reqSlot].cfg;
-  brand = g_slots[reqSlot].brand;
-  strlcpy(secret, g_slots[reqSlot].secret, sizeof(secret));
-  UNLOCK();
-  camMsg[0] = 0;
-  uint32_t t0 = millis();
-  bool elegooSdcp = brand == BRAND_ELEGOO && !uses_moonraker(brand, pc.model);
-  if (elegooSdcp) strlcpy(camMsg, "Camera of Elegoo printers: not supported yet", sizeof(camMsg));
-  bool anycubic = brand == BRAND_ANYCUBIC;
-  if (anycubic) strlcpy(camMsg, "Camera of Anycubic printers: not supported yet", sizeof(camMsg));
-  bool ok = !g_demo && WiFi.status() == WL_CONNECTED && !elegooSdcp && !anycubic &&
-            (brand == BRAND_BAMBU       ? fetchFrame(pc)
-             : uses_moonraker(brand, pc.model) ? fetchMoonrakerSnapshot(pc, reqSlot, secret)
-                                        : fetchHttpSnapshot(pc, brand, secret));
-  if (g_demo) strlcpy(camMsg, "Not available in test mode", sizeof(camMsg));
-  Serial.printf("[%s] camera snapshot %s in %lu ms %s\n", pc.name, ok ? "ok" : "failed", (unsigned long)(millis() - t0), camMsg);
-  camState = ok ? 2 : 3;
-  vTaskDelete(nullptr);
 }
 
 // ---------------------------------------------------------------------
-bool camera_request(uint8_t slot, int maxW, int maxH) {
-  if (camState == 1) return false;
-  if (camPx) { free(camPx); camPx = nullptr; }
-  reqSlot = slot;
-  reqMaxW = maxW;
-  reqMaxH = maxH;
-  camState = 1;
-  if (xTaskCreatePinnedToCoreWithCaps(camTask, "cam", 12288, nullptr, 1, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS &&
-      xTaskCreatePinnedToCore(camTask, "cam", 12288, nullptr, 1, nullptr, 0) != pdPASS) {
-    camState = 3;
-    strlcpy(camMsg, "Out of memory", sizeof(camMsg));
+//  HTTP cameras: MJPEG stream (multipart) or a single JPEG that is asked for again and again
+// ---------------------------------------------------------------------
+struct BodyReader {
+  HttpAnswer& a;
+  uint8_t buf[512];
+  int pos = 0, len = 0;
+  BodyReader(HttpAnswer& ans) : a(ans) {}
+
+  // some bytes of the body; 0: the stream ended, stalled or the view was closed
+  int some(uint8_t* dst, size_t n) {
+    uint32_t t0 = millis();
+    while (alive() && millis() - t0 < IDLE_MS) {
+      int r = http_read(a, dst, n);
+      if (r > 0) return r;
+      if (r < 0) return 0;
+      vTaskDelay(pdMS_TO_TICKS(3));
+    }
+    return 0;
   }
-  return true;
+  int get() {
+    if (pos >= len) { pos = 0; len = some(buf, sizeof(buf)); }
+    return pos < len ? buf[pos++] : -1;
+  }
+  bool bytes(uint8_t* dst, size_t n) {
+    size_t k = min((size_t)(len - pos), n);   // what is already here
+    memcpy(dst, buf + pos, k);
+    pos += k;
+    while (k < n) {
+      int r = some(dst + k, n - k);
+      if (!r) return false;
+      k += r;
+    }
+    return true;
+  }
+  bool line(char* out, size_t n) {
+    size_t k = 0;
+    for (int ch; (ch = get()) >= 0;) {
+      if (ch == '\n') { out[k] = 0; return true; }
+      if (ch != '\r' && k < n - 1) out[k++] = (char)ch;
+    }
+    return false;
+  }
+};
+
+// "--boundary", header lines, empty line, JPEG, and so on
+static void readMjpeg(HttpAnswer& a) {
+  BodyReader r(a);
+  setMsg("No picture from the camera");   // if it ends before the first one
+  for (;;) {
+    char line[100];
+    long len = -1;
+    bool head = false;
+    for (;;) {
+      if (!r.line(line, sizeof(line))) return;
+      if (!line[0]) { if (head) break; continue; }   // an empty line also ends the picture before
+      head = true;
+      if (!strncasecmp(line, "Content-Length:", 15)) len = atol(line + 15);
+    }
+    if (len > 0) {
+      if (!reserve(len) || !r.bytes(job.jpg, len)) return;
+    } else {   // no length given: from the start mark (FF D8) to the end mark (FF D9)
+      int ch, prev = -1;
+      for (len = 0; (ch = r.get()) >= 0; prev = ch) {
+        if (!len) {
+          if (prev != 0xFF || ch != 0xD8) continue;
+          if (!reserve(2)) return;
+          job.jpg[len++] = 0xFF;
+        }
+        if (!reserve(len + 1)) return;
+        job.jpg[len++] = (uint8_t)ch;
+        if (prev == 0xFF && ch == 0xD9) break;
+      }
+      if (ch < 0) return;
+    }
+    if (!showFrame(job.jpg, len)) return;
+  }
 }
 
-// 0 = still loading, 1 = picture ready (px/w/h now owned by the caller), -1 = failed (msg)
-int camera_take(uint16_t*& px, int& w, int& h, const char*& msg) {
-  int st = camState;
-  if (st == 1) return 0;
-  if (st == 2) {
-    px = camPx; w = camW; h = camH;
-    camPx = nullptr;
-    camState = 0;
-    return 1;
+// Reads from one address as long as it works. Returns the last HTTP status (< 0: not reachable).
+static int httpCamera(const CamUrl& u, const char* user, const char* pass) {
+  int st = 0;
+  while (alive()) {
+    HttpAnswer a;
+    uint32_t t0 = millis();
+    st = http_open(a, u.host, u.port, "GET", u.path, user, pass, 8000);
+    if (st != 200 || !alive()) break;
+    if (strcasestr(a.ctype, "multipart/")) { readMjpeg(a); break; }
+    BodyReader r(a);
+    size_t n = 0;
+    while (millis() < a.deadline && reserve(n + 4096)) {
+      int k = r.some(job.jpg + n, job.cap - n);
+      if (!k) break;
+      n += k;
+      if (n >= 2 && (job.jpg[0] != 0xFF || job.jpg[1] != 0xD8)) break;   // not a JPEG: a web page, a video ...
+    }
+    a.c.stop();
+    if (n < 100 || job.jpg[0] != 0xFF || job.jpg[1] != 0xD8) { setMsg("Camera picture format not supported"); break; }
+    if (!showFrame(job.jpg, n)) break;
+    uint32_t took = millis() - t0;
+    if (took < SNAP_MS && !pauseMs(SNAP_MS - took)) break;
   }
-  if (st == 3) {
-    msg = camMsg;
-    camState = 0;
-    return -1;
+  Serial.printf("[%s] camera: http://%s:%u%s -> %d\n", job.pc.name, u.host, u.port, u.path, st);
+  return st;
+}
+
+static void addUrl(const char* host, uint16_t port, const char* path) {
+  if (job.urls >= sizeof(job.url) / sizeof(job.url[0])) return;
+  CamUrl& u = job.url[job.urls++];
+  strlcpy(u.host, host, sizeof(u.host));
+  u.port = port;
+  snprintf(u.path, sizeof(u.path), "%s%s", path[0] == '/' ? "" : "/", path);
+}
+
+// a webcam address from Moonraker: "http://host:port/path" or "/path" (same host, web server on port 80)
+static void addWebcamUrl(const char* url) {
+  if (!url[0]) return;
+  if (strncmp(url, "http://", 7)) {
+    if (!strstr(url, "://")) addUrl(job.pc.ip, 80, url);   // https, rtsp, webrtc: cannot be shown
+    return;
   }
-  return 0;
+  const char* h = url + 7;
+  const char* sl = strchr(h, '/');
+  char host[64];
+  strlcpy(host, h, sl ? min(sizeof(host), (size_t)(sl - h) + 1) : sizeof(host));
+  uint16_t port = 80;
+  char* col = strchr(host, ':');
+  if (col) { *col = 0; port = (uint16_t)atoi(col + 1); }
+  bool self = !host[0] || !strcmp(host, "localhost") || !strcmp(host, "127.0.0.1");
+  addUrl(self ? job.pc.ip : host, port, sl ? sl : "/");
+}
+
+// Klipper: Moonraker knows the addresses of the (first) webcam
+static void findWebcam(uint16_t mport) {
+  const size_t N = 16384;
+  if (!reserve(N)) return;
+  size_t n = 0;
+  if (http_request(job.pc.ip, mport, "GET", "/server/webcams/list", "", job.secret, job.jpg, N, &n, nullptr, 0, 4000) == 200) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, (const char*)job.jpg, n))
+      for (JsonObjectConst w : doc["result"]["webcams"].as<JsonArrayConst>()) {
+        if (!(w["enabled"] | true)) continue;
+        addWebcamUrl(w["stream_url"] | "");
+        addWebcamUrl(w["snapshot_url"] | "");
+        if (job.urls) return;
+      }
+  }
+  addUrl(job.pc.ip, 80, "/webcam/?action=stream");   // the usual place
+  addUrl(job.pc.ip, 80, "/webcam/?action=snapshot");
+}
+
+static void httpCameras() {
+  const char *user = "", *pass = "";
+  const bool sdcp = job.brand == BRAND_ELEGOO && !uses_moonraker(job.brand, job.pc.model);
+  if (job.brand == BRAND_ANYCUBIC) { setMsg("Camera of Anycubic printers: not supported yet"); return; }
+  if (sdcp && elegoo_is_resin(job.pc.model)) { setMsg("This printer's camera sends H.264 video - not supported"); return; }
+  if (sdcp) {
+    elegoo_command(job.slot, "video 1");   // the camera has to be switched on first
+    if (!pauseMs(1000)) return;
+  }
+  if (job.brand == BRAND_PRUSA) { user = job.pc.serial; pass = job.secret; }
+  if (!job.urls) {
+    if (sdcp) addUrl(job.pc.ip, 3031, "/video");
+    else if (job.brand == BRAND_CREALITY) {
+      addUrl(job.pc.ip, 8080, "/?action=stream");
+      addUrl(job.pc.ip, 8080, "/?action=snapshot");
+    } else if (job.brand == BRAND_PRUSA) addUrl(job.pc.ip, 80, "/api/v1/cameras/snap");
+    else {
+      uint16_t mport = moonraker_port(job.slot);
+      if (!mport) { setMsg("Printer not connected yet"); return; }
+      findWebcam(mport);
+    }
+  }
+  for (uint8_t i = 0; i < job.urls && alive(); i++) {
+    uint32_t before = job.frames;
+    job.bad = 0;
+    int st = httpCamera(job.url[i], user, pass);
+    if (job.frames > before) {   // this one works: the only one from now on
+      if (i) job.url[0] = job.url[i];
+      job.urls = 1;
+      return;
+    }
+    if (st < 0 && job.brand == BRAND_CREALITY) {   // K2, SparkX: only WebRTC
+      setMsg("This printer's camera sends H.264 video - not supported");
+      return;
+    }
+    if (st != 200) setMsg("No camera found on this printer");
+  }
+}
+
+// ---------------------------------------------------------------------
+//  Task
+// ---------------------------------------------------------------------
+static void runView() {
+  int fails = 0;
+  while (alive()) {
+    uint32_t before = job.frames;
+    job.bad = 0;
+    if (g_demo) setMsg("Not available in test mode");
+    else if (WiFi.status() != WL_CONNECTED) setMsg("No WiFi connection");
+    else if (job.brand == BRAND_BAMBU) bambuCamera();
+    else httpCameras();
+    if (!alive()) break;
+    // It never worked: say why. It worked before: connect again a few times.
+    fails = job.frames > before ? 0 : fails + 1;
+    if (!job.frames) { report(CAM_FAILED); break; }
+    if (fails >= MAX_RETRIES) { setMsg("Camera connection lost"); report(CAM_FAILED); break; }
+    report(CAM_LOST);
+    pauseMs(RETRY_MS);
+  }
+  Serial.printf("[%s] camera closed after %lu pictures%s%s\n", job.pc.name, (unsigned long)job.frames, alive() ? ": " : "",
+                alive() ? job.msg : "");
+  free(job.jpg);
+  job.jpg = nullptr;
+  job.cap = 0;
+}
+
+static void camTask(void*) {
+  uint32_t done = 0;
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    LOCK();
+    int slot = camSlot;
+    memset(&job, 0, sizeof(job));
+    job.gen = camGen;
+    if (slot >= 0) {
+      job.slot = slot;
+      job.pc = g_slots[slot].cfg;
+      job.brand = g_slots[slot].brand;
+      strlcpy(job.secret, g_slots[slot].secret, sizeof(job.secret));
+    }
+    UNLOCK();
+    if (slot < 0 || job.gen == done) continue;
+    done = job.gen;
+    runView();
+  }
+}
+
+// ---------------------------------------------------------------------
+//  UI side
+// ---------------------------------------------------------------------
+static void newView(int slot) {   // locked
+  camGen = camGen + 1;
+  camSlot = slot;
+  free(camPx);
+  camPx = nullptr;
+  camState = CAM_LOADING;
+  camMsg[0] = 0;
+}
+
+void camera_start(uint8_t slot, int maxW, int maxH) {
+  if (!camTaskH &&
+      xTaskCreatePinnedToCoreWithCaps(camTask, "cam", 12288, nullptr, 1, &camTaskH, 0, MALLOC_CAP_SPIRAM) != pdPASS &&
+      xTaskCreatePinnedToCore(camTask, "cam", 12288, nullptr, 1, &camTaskH, 0) != pdPASS)
+    camTaskH = nullptr;
+  LOCK();
+  newView(slot);
+  camMaxW = maxW;
+  camMaxH = maxH;
+  if (!camTaskH) {
+    camState = CAM_FAILED;
+    strlcpy(camMsg, "Out of memory", sizeof(camMsg));
+  }
+  UNLOCK();
+  if (camTaskH) xTaskNotifyGive(camTaskH);
+}
+
+void camera_resize(int maxW, int maxH) {
+  LOCK();
+  camMaxW = maxW;
+  camMaxH = maxH;
+  UNLOCK();
+}
+
+void camera_stop() {
+  LOCK();
+  newView(-1);
+  UNLOCK();
+}
+
+CamState camera_poll(uint16_t*& px, int& w, int& h, char* msg, size_t n) {
+  LOCK();
+  CamState st = camState;
+  px = camPx;
+  w = camW;
+  h = camH;
+  camPx = nullptr;
+  strlcpy(msg, camMsg, n);
+  UNLOCK();
+  return st;
 }

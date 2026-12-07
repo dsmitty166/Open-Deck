@@ -14,7 +14,7 @@ Klipper support is written from the **Moonraker API** and works with any Klipper
    - nozzle and bed temperature (with several toolheads the active one is shown), chamber if you have a sensor with "chamber" in its name
    - preview image of the model (the slicer must embed thumbnails)
    - pause / resume / stop and the 4 speed steps on the detail page
-   - camera snapshot (detail page, needs a webcam with a JPEG snapshot URL in Moonraker)
+   - live camera (detail page, needs a webcam with an MJPEG stream or JPEG snapshot URL in Moonraker)
 4. If something does not work: connect the display's **UART** USB-C port, open a serial monitor (115200 baud) and post the lines starting with the printer name (e.g. `[Voron] Moonraker on port 7125`).
 5. Very helpful as well: the output of these two addresses in a browser while a print runs (replace the IP):
    - `http://<printer-ip>:7125/printer/objects/list`

@@ -12,10 +12,10 @@
 //     the printer  sdcp/status/<id> (pushed on every change), sdcp/attributes/<id>,
 //                  sdcp/response/<id> (Ack of a request), sdcp/notice, sdcp/error
 //     Cmd 0 status, 1 attributes, 129 pause, 130 stop, 131 resume,
-//         403 control (print speed, light; Centauri Carbon)
+//         386 camera stream on (camera.cpp), 403 control (print speed, light; Centauri Carbon)
 //   "ping" (text) is answered with "pong".
 // Not supported yet: Centauri Carbon 2 (MQTT with access code), older resin printers with
-// SDCP over MQTT (Mars 4 Ultra, Saturn 3 Ultra with old firmware), preview images, camera.
+// SDCP over MQTT (Mars 4 Ultra, Saturn 3 Ultra with old firmware), preview images.
 #include "model.h"
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -510,6 +510,8 @@ static void runCommand(const ElCmd& cmd) {
     char d[80];
     snprintf(d, sizeof(d), "{\"LightStatus\":{\"SecondLight\":%d,\"RgbLight\":[0,0,0]}}", atoi(cmd.cmd + 6) ? 1 : 0);
     request(c, 403, d);
+  } else if (!strcmp(cmd.cmd, "video 1")) {
+    request(c, 386, "{\"Enable\":1}");   // never switched off: the slicer may be watching too
   } else {
     return;
   }

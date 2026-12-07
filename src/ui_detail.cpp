@@ -10,35 +10,59 @@ static uint32_t  detSquaresSig = 1;
 static const void* detImgSrc = nullptr;
 
 // ---------------------------------------------------------------------
-//  Camera snapshot over the image tile (X closes it again)
+//  Live camera over the image tile (camera.cpp). A tap on the picture or the corner button
+//  switches to full screen and back, X closes it.
 // ---------------------------------------------------------------------
 #define TILE_W 300
 #define TILE_H 262
-static lv_obj_t *camBtn = nullptr, *camBox = nullptr, *camImg = nullptr, *camMsgLbl = nullptr, *camSpin = nullptr;
+static lv_obj_t *camBtn = nullptr, *camTile = nullptr;   // on the detail page
+static lv_obj_t *camBox = nullptr, *camImg = nullptr, *camMsgLbl = nullptr, *camSpin = nullptr, *camTag = nullptr,
+                *camFullBtn = nullptr;
 static lv_timer_t* camTimer = nullptr;
 static lv_image_dsc_t camDsc;
+static CamState camShown;
+static bool camFull = false;
 
-static void camCleanup() {
-  if (camTimer) { lv_timer_delete(camTimer); camTimer = nullptr; }
-  if (camDsc.data) { free((void*)camDsc.data); memset(&camDsc, 0, sizeof(camDsc)); }
-  camBox = camImg = camMsgLbl = camSpin = nullptr;
-}
-
-static void camClose(lv_event_t*) {
-  if (camBox) lv_obj_delete(camBox);
-  camCleanup();
-}
-
-static void camPoll(lv_timer_t*) {
-  uint16_t* px;
-  int w, h;
-  const char* msg;
-  int r = camera_take(px, w, h, msg);
-  if (r == 0 || !camBox) return;
+static void camClose() {
+  if (!camBox) return;
+  camera_stop();
   lv_timer_delete(camTimer);
   camTimer = nullptr;
-  if (camSpin) { lv_obj_delete(camSpin); camSpin = nullptr; }
-  if (r > 0) {
+  lv_obj_delete(camBox);
+  camBox = camImg = camMsgLbl = camSpin = camTag = camFullBtn = nullptr;
+  free((void*)camDsc.data);
+  memset(&camDsc, 0, sizeof(camDsc));
+}
+
+// Pictures come in the size of the view. Right after switching the view (or when memory is
+// short) the picture still has another size: stretch it until the next one arrives.
+static void camFit() {
+  if (!camImg) return;
+  int kw = (camFull ? SCREEN_W : TILE_W) * LV_SCALE_NONE / camDsc.header.w;
+  int kh = (camFull ? SCREEN_H : TILE_H) * LV_SCALE_NONE / camDsc.header.h;
+  lv_image_set_scale(camImg, min(kw, kh));
+}
+
+static void camSetFull(bool full) {
+  camFull = full;
+  lv_obj_set_parent(camBox, full ? lv_layer_top() : camTile);
+  const int w = full ? SCREEN_W : TILE_W, h = full ? SCREEN_H : TILE_H;
+  lv_obj_set_size(camBox, w, h);
+  lv_obj_set_style_radius(camBox, full ? 0 : 12, 0);
+  lv_label_set_text(lv_obj_get_child(camFullBtn, 0), full ? ICO_FULL_EXIT : ICO_FULLSCREEN);
+  camera_resize(w, h);
+  camFit();
+}
+static void camToggleCb(lv_event_t*) { camSetFull(!camFull); }
+
+static void camPoll(lv_timer_t*) {
+  if (saver_active() || !board_backlight_on()) { camClose(); return; }   // nobody is watching
+  uint16_t* px;
+  int w, h;
+  char msg[64];
+  CamState st = camera_poll(px, w, h, msg, sizeof(msg));
+  if (px) {
+    void* old = (void*)camDsc.data;
     camDsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     camDsc.header.cf = LV_COLOR_FORMAT_RGB565;
     camDsc.header.w = w;
@@ -46,21 +70,50 @@ static void camPoll(lv_timer_t*) {
     camDsc.header.stride = w * 2;
     camDsc.data_size = w * h * 2;
     camDsc.data = (const uint8_t*)px;
-    camImg = lv_image_create(camBox);
+    if (!camImg) {
+      camImg = lv_image_create(camBox);
+      lv_obj_center(camImg);
+      lv_obj_move_background(camImg);
+    }
     lv_image_set_src(camImg, &camDsc);
-    lv_obj_center(camImg);
-    lv_obj_move_background(camImg);
+    camFit();
+    free(old);
+  }
+  if (st == camShown) return;
+  camShown = st;
+  if (st == CAM_LIVE || st == CAM_LOST) {
+    lv_label_set_text(camTag, st == CAM_LIVE ? "LIVE" : "Reconnecting...");
+    lv_obj_set_style_bg_color(camTag, st == CAM_LIVE ? C_RED : lv_color_hex(0x505050), 0);
+    lv_obj_remove_flag(camTag, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(camSpin, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(camMsgLbl, LV_OBJ_FLAG_HIDDEN);
-  } else {
+  } else if (st == CAM_FAILED) {
     lv_label_set_text_fmt(camMsgLbl, ICO_CAMERA "  %s", msg);
+    lv_obj_remove_flag(camMsgLbl, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(camSpin, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(camTag, LV_OBJ_FLAG_HIDDEN);
+    if (camImg) lv_obj_add_flag(camImg, LV_OBJ_FLAG_HIDDEN);
   }
 }
 
-static void camOpen(lv_event_t* e) {
+static lv_obj_t* camButton(const char* icon, lv_align_t align, int x, int y, lv_event_cb_t cb) {
+  lv_obj_t* b = ui_icon_button(camBox, icon, I28, C_TEXT);
+  lv_obj_set_size(b, 44, 44);
+  lv_obj_align(b, align, x, y);
+  lv_obj_set_style_bg_color(b, C_STRIP, 0);
+  lv_obj_set_style_bg_opa(b, LV_OPA_80, 0);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  return b;
+}
+
+static void camOpen(lv_event_t*) {
   if (detSlot < 0 || camBox) return;
-  lv_obj_t* tile = lv_obj_get_parent((lv_obj_t*)lv_event_get_target(e));
-  camBox = ui_box(tile, 0, 0, TILE_W, TILE_H);
+  camFull = false;
+  camShown = CAM_LOADING;
+  camBox = ui_box(camTile, 0, 0, TILE_W, TILE_H);
   lv_obj_add_flag(camBox, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(camBox, camToggleCb, LV_EVENT_CLICKED, nullptr);
   lv_obj_set_style_bg_color(camBox, lv_color_black(), 0);
   lv_obj_set_style_bg_opa(camBox, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(camBox, 12, 0);
@@ -68,6 +121,7 @@ static void camOpen(lv_event_t* e) {
   camSpin = lv_spinner_create(camBox);
   lv_obj_set_size(camSpin, 40, 40);
   lv_obj_align(camSpin, LV_ALIGN_CENTER, 0, -14);
+  lv_obj_remove_flag(camSpin, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_style_arc_width(camSpin, 4, 0);
   lv_obj_set_style_arc_width(camSpin, 4, LV_PART_INDICATOR);
   lv_obj_set_style_arc_color(camSpin, C_PANEL2, 0);
@@ -77,16 +131,19 @@ static void camOpen(lv_event_t* e) {
   lv_label_set_long_mode(camMsgLbl, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(camMsgLbl, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(camMsgLbl, LV_ALIGN_CENTER, 0, 30);
-  lv_obj_t* x = ui_icon_button(camBox, ICO_CLOSE, I28, C_TEXT);
-  lv_obj_set_size(x, 44, 44);
-  lv_obj_align(x, LV_ALIGN_TOP_RIGHT, -6, 6);
-  lv_obj_set_style_bg_color(x, C_STRIP, 0);
-  lv_obj_set_style_bg_opa(x, LV_OPA_80, 0);
-  lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
-  lv_obj_add_event_cb(x, camClose, LV_EVENT_CLICKED, nullptr);
-  if (camera_request(detSlot, TILE_W, TILE_H)) camTimer = lv_timer_create(camPoll, 150, nullptr);
-  else lv_label_set_text(camMsgLbl, ICO_CAMERA "  Camera busy - try again");
+  camTag = ui_label(camBox, S12, lv_color_white(), "");
+  lv_obj_set_style_bg_opa(camTag, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(camTag, 6, 0);
+  lv_obj_set_style_pad_hor(camTag, 8, 0);
+  lv_obj_set_style_pad_ver(camTag, 3, 0);
+  lv_obj_align(camTag, LV_ALIGN_TOP_LEFT, 12, 14);
+  lv_obj_add_flag(camTag, LV_OBJ_FLAG_HIDDEN);
+  camButton(ICO_CLOSE, LV_ALIGN_TOP_RIGHT, -6, 6, [](lv_event_t*) { camClose(); });
+  camFullBtn = camButton(ICO_FULLSCREEN, LV_ALIGN_BOTTOM_RIGHT, -6, -6, camToggleCb);
+  camera_start(detSlot, TILE_W, TILE_H);
+  camTimer = lv_timer_create(camPoll, 40, nullptr);
 }
+
 static lv_obj_t *dImg, *dPh, *dJob, *dPct, *dLayer, *dRemain, *dBar, *dFinish;
 static lv_obj_t *bPause, *bPauseLbl, *bStop, *bLightIco, *bLight;
 static lv_obj_t *vWifi, *vNoz, *vBed, *vCham, *vSquares, *vSqBox;
@@ -234,7 +291,8 @@ void detail_open(uint8_t s) {
   ui_set_title(g_snapCfg[s].name, true);
 
   // ---- left: image tile ----
-  lv_obj_t* tile = ui_box(det, 12, 4, 300, 262);
+  lv_obj_t* tile = ui_box(det, 12, 4, TILE_W, TILE_H);
+  camTile = tile;
   lv_obj_set_style_bg_color(tile, C_PANEL2, 0);
   lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(tile, 12, 0);
@@ -391,7 +449,7 @@ void detail_open(uint8_t s) {
 
 void detail_close() {
   if (!det) return;
-  camCleanup();
+  camClose();
   lv_obj_delete(det);
   det = nullptr;
   detSlot = -1;

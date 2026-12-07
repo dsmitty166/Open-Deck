@@ -192,7 +192,7 @@ void     moonraker_url_encode(const char* in, char* out, size_t n);
 
 // ---- elegoo.cpp: Elegoo printers with SDCP (own task) ----
 void elegoo_start();
-void elegoo_command(uint8_t slot, const char* cmd);       // "pause", "resume", "stop", "speed 100", "light 0|1"
+void elegoo_command(uint8_t slot, const char* cmd);       // "pause", "resume", "stop", "speed 100", "light 0|1", "video 1"
 bool elegoo_is_klipper(const char* modelCode);           // Neptune 4 family: Moonraker instead of SDCP
 bool elegoo_is_resin(const char* modelCode);             // Saturn / Mars / Jupiter
 void elegoo_model_code(const char* machineName, char* out, size_t n);   // "Centauri Carbon" -> "ECC"
@@ -247,9 +247,13 @@ void demo_hold(int step);           // stop cycling and show this step (-1: cycl
 bool demo_held();
 void storage_set_demo(bool on);     // takes effect after a restart
 
-// ---- camera.cpp ----
-bool camera_request(uint8_t slot, int maxW, int maxH);   // starts loading one snapshot
-int  camera_take(uint16_t*& px, int& w, int& h, const char*& msg);   // 0 busy, 1 ready (RGB565), -1 failed
+// ---- camera.cpp: live view of one printer's camera ----
+enum CamState : uint8_t { CAM_LOADING, CAM_LIVE, CAM_LOST, CAM_FAILED };   // lost: connecting again
+void     camera_start(uint8_t slot, int maxW, int maxH);   // pictures fit into maxW x maxH
+void     camera_resize(int maxW, int maxH);                // from the next picture on
+void     camera_stop();
+// px: new picture (RGB565, owned by the caller now) or null; msg: the reason when failed
+CamState camera_poll(uint16_t*& px, int& w, int& h, char* msg, size_t n);
 
 // ---- history.cpp ----
 void history_init();

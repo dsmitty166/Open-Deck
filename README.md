@@ -42,7 +42,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 
 **Klipper and Snapmaker U1 owners wanted:** the Klipper support is written from the standard Moonraker API, which the U1 runs as well. If you can help, see [docs/snapmaker-u1-beta-testers.md](docs/snapmaker-u1-beta-testers.md). Choose **"Klipper"** as the brand. The Snapmaker 2.0 (A150 / A250 / A350), J1 and Artisan use other, undocumented protocols and are not supported.
 
-**Elegoo owners wanted (beta):** the Elegoo support is written from Elegoo's published SDCP V3 protocol and tested against a simulator, not on a real printer yet. Choose **"Elegoo"** as the brand; the printer is found by the network search, or enter its IP address. Resin printers show UV LED and vat temperature and the layer count instead of nozzle, bed and filament; they have no light and no speed buttons. Not yet supported: **Centauri Carbon 2** (other protocol with access code), older resin printers that still use SDCP over MQTT (e.g. Mars 4 Ultra), preview images and camera of SDCP printers.
+**Elegoo owners wanted (beta):** the Elegoo support is written from Elegoo's published SDCP V3 protocol and tested against a simulator, not on a real printer yet. Choose **"Elegoo"** as the brand; the printer is found by the network search, or enter its IP address. Resin printers show UV LED and vat temperature and the layer count instead of nozzle, bed and filament; they have no light and no speed buttons. Not yet supported: **Centauri Carbon 2** (other protocol with access code), older resin printers that still use SDCP over MQTT (e.g. Mars 4 Ultra), preview images of SDCP printers, camera of the resin printers.
 
 **Anycubic owners wanted (beta):** written from the published descriptions of Anycubic's local protocols and tested against a simulator, not on a real printer yet. Choose **"Anycubic"** as the brand. **Kobra:** switch on **LAN mode** on the printer first (printer screen → Settings → Network → LAN mode); without it the card shows "LAN MODE OFF". Note that the Anycubic app / cloud cannot be used while LAN mode is on. Shown: progress, layers, time left, temperatures, fans, speed mode (Silent / Standard / Sport), light and the ACE filament colors; pause, resume, stop. **Photon Mono X / X 6K / SE:** progress, layers, time left; pause, resume, stop (they report no temperatures). The **Kobra 2 / Kobra 2 Neo** with stock firmware have no local interface; with the community firmware **Rinkhals** they run Moonraker: add them as **"Klipper"**. Not yet: preview images, camera, newer Photon models (Mono M5s, M7) that only use the cloud.
 
@@ -58,7 +58,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 **Details and control**
 - Detail page: nozzle, bed and chamber temperature, fans, print speed (4 steps), light, pause / resume / stop.
 - Loaded filament colors; **Filament page** with all AMS slots of a printer.
-- **Camera snapshot** for printers with a snapshot camera (Bambu A1 / P1, Creality K1 series, Prusa with a camera on PrusaLink, Klipper webcams that offer a JPEG snapshot).
+- **Live camera:** the camera button on the detail page shows the picture in the tile, a tap on it full screen. For cameras that send JPEG pictures: Bambu A1 / P1, Creality K1 series, Klipper webcams (MJPEG stream or JPEG snapshot), Elegoo Centauri Carbon (untested), Prusa with a camera on PrusaLink.
 - **History** of finished and failed prints with **statistics**: number of prints, success rate, print time, per printer.
 
 **Display**
@@ -175,7 +175,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
 - **"Wrong code":** Bambu access code or PrusaLink password is wrong (Klipper: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
 - **"LAN mode off"** (Anycubic Kobra): switch on LAN mode on the printer (Settings → Network); the display connects again by itself within half a minute.
-- **Camera:** printers that only stream video (Bambu X1 / H2, Creality K2 / SparkX) are not supported; decoding video is too heavy for the display.
+- **Camera:** printers that only stream H.264 video (Bambu X1 / H2 / P2S, Creality K2 / SparkX, Elegoo resin, Anycubic) are not supported; decoding video is too heavy for the display. A few pictures per second are normal, or fewer: the Bambu A1 / P1 cameras send only about one per second or less. The serial log shows picture size, rate and decoding time.
 
 ## Settings at build time (`src/config.h`)
 
@@ -205,7 +205,7 @@ The file holds no personal data: WiFi and printers are entered on the touchscree
 | `src/anycubic.cpp` | Anycubic driver (Kobra LAN mode: HTTP login + MQTT over TLS; Photon: TCP 6000) |
 | `src/discover.cpp` | network search for Creality / Prusa / Klipper / Elegoo / Anycubic |
 | `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink, Moonraker), SD cache |
-| `src/camera.cpp` | camera snapshots |
+| `src/camera.cpp` | live camera view (JPEG / MJPEG cameras) |
 | `src/storage.cpp`, `src/backup.cpp`, `src/sdcard.cpp` | settings in NVS flash, SD backup, SD card |
 | `src/ui_*.cpp`, `src/saver.cpp`, `src/ui_theme.cpp` | user interface, screensaver, looks |
 | `src/printer_art.cpp` | drawn printer pictures and icons |

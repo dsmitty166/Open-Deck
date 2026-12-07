@@ -4,7 +4,7 @@
 //   or an "X-Api-Key" header when no user name is given (older PrusaLink setups)
 // - Content-Length and chunked bodies
 #include "model.h"
-#include <WiFi.h>
+#include "http_util.h"
 #include <mbedtls/md5.h>
 #include <esp_random.h>
 
@@ -48,69 +48,61 @@ static bool readLine(WiFiClient& c, char* buf, size_t n, uint32_t deadline) {
   return i > 0;
 }
 
-static size_t readBody(WiFiClient& c, uint8_t* out, size_t max, long contentLen, bool chunked, uint32_t deadline) {
-  size_t got = 0;
-  auto readN = [&](size_t n) {   // n bytes into out (what does not fit is skipped)
-    while (n && millis() < deadline) {
-      int av = c.available();
-      if (av <= 0) {
-        if (!c.connected()) return;
-        delay(2);
+int http_read(HttpAnswer& a, uint8_t* buf, size_t n) {
+  if (a.chunked && a.left <= 0) {   // between two chunks: (line end), size in hex, line end
+    while (a.c.available() > 0) {
+      int ch = a.c.read();
+      if (ch < 0) break;
+      if (ch != '\n') {
+        if (ch != '\r' && a.lineLen < sizeof(a.line) - 1) a.line[a.lineLen++] = (char)ch;
         continue;
       }
-      uint8_t tmp[512];
-      int r = c.read(tmp, min((size_t)av, min(n, sizeof(tmp))));
-      if (r <= 0) continue;
-      size_t take = got < max ? min((size_t)r, max - got) : 0;
-      if (take && out) memcpy(out + got, tmp, take);
-      got += take;
-      n -= r;
+      if (!a.lineLen) continue;      // line end after the previous chunk
+      a.line[a.lineLen] = 0;
+      a.lineLen = 0;
+      a.left = strtol(a.line, nullptr, 16);
+      if (a.left <= 0) { a.chunked = false; a.left = 0; }   // last chunk
+      break;
     }
-  };
-  if (chunked) {
-    char line[24];
-    while (readLine(c, line, sizeof(line), deadline)) {
-      long n = strtol(line, nullptr, 16);
-      if (n <= 0) break;
-      readN((size_t)n);
-      readLine(c, line, sizeof(line), deadline);   // CRLF after the chunk
-    }
-  } else if (contentLen >= 0) {
-    readN((size_t)contentLen);
-  } else {
-    readN((size_t)-1);   // until the server closes
+    if (a.chunked && a.left <= 0) return a.c.connected() ? 0 : -1;
   }
-  return got;
+  if (a.left == 0) return -1;
+  int av = a.c.available();
+  if (av <= 0) return a.c.connected() ? 0 : -1;
+  size_t want = min((size_t)av, n);
+  if (a.left > 0) want = min(want, (size_t)a.left);
+  int r = a.c.read(buf, want);
+  if (r <= 0) return a.c.connected() ? 0 : -1;
+  if (a.left > 0) a.left -= r;
+  return r;
 }
 
-int http_request(const char* ip, uint16_t port, const char* method, const char* path, const char* user,
-                 const char* pass, uint8_t* out, size_t max, size_t* outLen, char* ctype, size_t ctypeLen,
-                 uint32_t timeoutMs) {
+int http_open(HttpAnswer& a, const char* ip, uint16_t port, const char* method, const char* path, const char* user,
+              const char* pass, uint32_t timeoutMs) {
   char auth[420] = "";
   if ((!user || !user[0]) && pass && pass[0]) snprintf(auth, sizeof(auth), "X-Api-Key: %s\r\n", pass);
-  if (outLen) *outLen = 0;
-  if (ctype && ctypeLen) ctype[0] = 0;
+  WiFiClient& c = a.c;
   for (int attempt = 0; attempt < 2; attempt++) {
-    WiFiClient c;
     if (!c.connect(ip, port, 1500)) return -1;
     c.printf("%s %s HTTP/1.1\r\nHost: %s\r\n%sAccept: */*\r\nConnection: close\r\n%s\r\n", method, path, ip, auth,
              !strcmp(method, "PUT") || !strcmp(method, "POST") ? "Content-Length: 0\r\n" : "");
-    uint32_t deadline = millis() + timeoutMs;
+    a.deadline = millis() + timeoutMs;
     char line[400];
-    if (!readLine(c, line, sizeof(line), deadline)) { c.stop(); return -2; }
+    if (!readLine(c, line, sizeof(line), a.deadline)) { c.stop(); return -2; }
     int status = 0;
     sscanf(line, "HTTP/%*s %d", &status);
     long len = -1;
-    bool chunked = false;
+    a.chunked = false;
+    a.ctype[0] = 0;
     char wwwAuth[400] = "";
-    while (readLine(c, line, sizeof(line), deadline) && line[0]) {
+    while (readLine(c, line, sizeof(line), a.deadline) && line[0]) {
       if (!strncasecmp(line, "Content-Length:", 15)) len = atol(line + 15);
-      else if (!strncasecmp(line, "Transfer-Encoding:", 18) && strcasestr(line, "chunked")) chunked = true;
+      else if (!strncasecmp(line, "Transfer-Encoding:", 18) && strcasestr(line, "chunked")) a.chunked = true;
       else if (!strncasecmp(line, "WWW-Authenticate:", 17) && strcasestr(line, "Digest")) strlcpy(wwwAuth, line + 17, sizeof(wwwAuth));
-      else if (!strncasecmp(line, "Content-Type:", 13) && ctype) {
+      else if (!strncasecmp(line, "Content-Type:", 13)) {
         const char* v = line + 13;
         while (*v == ' ') v++;
-        strlcpy(ctype, v, ctypeLen);
+        strlcpy(a.ctype, v, sizeof(a.ctype));
       }
     }
     if (status == 401 && attempt == 0 && wwwAuth[0] && user && user[0] && pass) {
@@ -138,10 +130,32 @@ int http_request(const char* ip, uint16_t port, const char* method, const char* 
       snprintf(auth + k, sizeof(auth) - k, "\r\n");
       continue;   // again, now with the answer to the challenge
     }
-    size_t n = readBody(c, out, max, len, chunked, deadline);
-    c.stop();
-    if (outLen) *outLen = n;
+    a.left = a.chunked ? 0 : len;
+    a.lineLen = 0;
     return status;
   }
   return 401;
+}
+
+int http_request(const char* ip, uint16_t port, const char* method, const char* path, const char* user,
+                 const char* pass, uint8_t* out, size_t max, size_t* outLen, char* ctype, size_t ctypeLen,
+                 uint32_t timeoutMs) {
+  if (outLen) *outLen = 0;
+  if (ctype && ctypeLen) ctype[0] = 0;
+  HttpAnswer a;
+  int status = http_open(a, ip, port, method, path, user, pass, timeoutMs);
+  if (status < 0) return status;
+  if (ctype) strlcpy(ctype, a.ctype, ctypeLen);
+  size_t got = 0;
+  uint8_t skip[512];   // what does not fit is read and dropped
+  while (millis() < a.deadline) {
+    bool fits = out && got < max;
+    int r = fits ? http_read(a, out + got, max - got) : http_read(a, skip, sizeof(skip));
+    if (r < 0) break;
+    if (!r) { delay(2); continue; }
+    if (fits) got += r;
+  }
+  a.c.stop();
+  if (outLen) *outLen = got;
+  return status;
 }
