@@ -548,6 +548,63 @@ void setup_printer_form(int slot, const Discovered* d) {
 }
 
 // =====================================================================
+//  Bambuddy server (plate-clear button, camera)
+// =====================================================================
+static lv_obj_t *bbOv = nullptr, *bbAddr, *bbKey, *bbMsg;
+
+static void bbOvDeleted(lv_event_t*) { bbOv = nullptr; }
+static void bbSave(lv_event_t*) {
+  const char* a = lv_textarea_get_text(bbAddr);
+  while (*a == ' ') a++;
+  char h[64] = "";
+  uint16_t port = 0;
+  if (*a && !bambuddy_parse(a, h, sizeof(h), port)) {
+    lv_label_set_text(bbMsg, strncasecmp(a, "https:", 6) ? "Please enter a valid address, e.g. 192.168.1.20:8000"
+                                                         : "https is not supported - please enter the local address, e.g. 192.168.1.20:8000");
+    lv_obj_set_style_text_color(bbMsg, C_RED, 0);
+    return;
+  }
+  if (*a) snprintf(g_set.bbAddr, sizeof(g_set.bbAddr), "%s:%u", h, port);
+  else g_set.bbAddr[0] = 0;   // empty: switched off
+  // the key has no spaces: drop the ones typed by accident
+  size_t n = 0;
+  for (const char* k = lv_textarea_get_text(bbKey); *k && n < sizeof(g_set.bbKey) - 1; k++)
+    if (*k != ' ') g_set.bbKey[n++] = *k;
+  g_set.bbKey[n] = 0;
+  storage_save_settings();
+  bambuddy_apply();
+  ui_overlay_close(bbOv);
+  ui_show_tab(TAB_SETTINGS);
+  ui_toast(g_set.bbAddr[0] ? "Saved - connecting to Bambuddy..." : "Bambuddy switched off");
+}
+
+void setup_bambuddy_open() {
+  if (bbOv) return;
+  bbOv = ui_overlay("Bambuddy", true);
+  lv_obj_add_event_cb(bbOv, bbOvDeleted, LV_EVENT_DELETE, nullptr);
+  lv_obj_t* b = ui_overlay_body(bbOv);
+  const int aw = 250, kw = SCREEN_W - 48 - 16 - aw;
+  bbAddr = field(b, 24, 6, aw, "ADDRESS (EMPTY = OFF)", g_set.bbAddr, "e.g. 192.168.1.20:8000");
+  lv_textarea_set_max_length(bbAddr, sizeof(g_set.bbAddr) - 1);
+  bbKey = field(b, 24 + aw + 16, 6, kw, "API KEY", g_set.bbKey, "bb_... (empty if Bambuddy has no login)");
+  lv_textarea_set_max_length(bbKey, sizeof(g_set.bbKey) - 1);
+  bbMsg = ui_label(b, F12, C_DIM,
+                   "Live camera of X1, H2 and P2S, and a \"Plate cleared\" button on the card after a print.\n"
+                   "API key: Bambuddy > Settings > API Keys, with \"Read Status\" and \"Control Printer\" (for the button).\n"
+                   "For the button also switch on \"Require plate-clear confirmation\" in Bambuddy's settings.");
+  lv_obj_set_pos(bbMsg, 24, 78);
+  lv_obj_set_width(bbMsg, SCREEN_W - 48 - 150);
+  lv_label_set_long_mode(bbMsg, LV_LABEL_LONG_WRAP);
+  lv_obj_t* save = ui_button(b, ICO_CHECK "  Save", C_GREEN, true);
+  lv_obj_set_pos(save, SCREEN_W - 24 - 120, 80);
+  lv_obj_set_width(save, 120);
+  lv_obj_add_event_cb(save, bbSave, LV_EVENT_CLICKED, nullptr);
+  fKb = ui_keyboard(b, nullptr);
+  lv_obj_add_flag(fKb, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_add_event_cb(fKb, kbDone, LV_EVENT_READY, nullptr);
+}
+
+// =====================================================================
 void setup_tick() {
   // WiFi scan finished?
   if (scanning && wifiList) {

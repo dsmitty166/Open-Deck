@@ -9,6 +9,8 @@
 
 enum JobState : uint8_t { ST_UNKNOWN, ST_IDLE, ST_PREPARE, ST_RUNNING, ST_PAUSE, ST_FINISH, ST_FAILED };
 enum ConnState : uint8_t { CONN_NONE, CONN_OFFLINE, CONN_CONNECTING, CONN_ONLINE, CONN_AUTH };
+// Bambuddy waits until somebody confirms that the plate is empty (bambuddy.cpp)
+enum PlateState : uint8_t { PLATE_OK, PLATE_WAITING, PLATE_SENDING };
 
 struct PrinterConfig {
   char name[32];
@@ -64,6 +66,7 @@ struct PrinterState {
   float    uvLed = NAN, vat = NAN;   // resin: UV LED and vat (resin tank) temperature
   uint32_t startTime = 0;         // epoch of the job start (from the printer)
   time_t   finishedAt = 0;
+  PlateState plate = PLATE_OK;    // set by the Bambuddy task, not by the printer's driver
   uint32_t version = 0;           // increases on every change
 };
 
@@ -123,8 +126,9 @@ struct Settings {
   uint8_t nightFrom, nightTo;     // hours
   char    saverBg[40];            // screensaver background: "" standard, "*" random, else file in /sd/backgrounds
   uint8_t saverOff;               // 1 = instead of the clock screensaver the screen turns off (tap to wake)
-  char    bbAddr[64];             // Bambuddy "host:port" ("" = not used), camera of Bambu X1 / H2 / P2S (camera.cpp)
-  char    bbKey[64];              // API key, only when Bambuddy has a login. Both: written under LOCK()
+  char    bbAddr[72];             // Bambuddy server "host:port", "" = not used (bambuddy.cpp, camera.cpp)
+  char    bbKey[65];              // Bambuddy API key ("" when Bambuddy runs without a login)
+  uint8_t bbAsk;                  // 1 = ask before a plate is confirmed
 };
 
 extern SemaphoreHandle_t g_mtx;
@@ -208,6 +212,15 @@ inline bool uses_moonraker(uint8_t brand, const char* modelCode) {
   return brand == BRAND_SNAPMAKER || (brand == BRAND_ELEGOO && elegoo_is_klipper(modelCode));
 }
 
+// ---- bambuddy.cpp: plate-clear button for a Bambuddy server (own task) ----
+void bambuddy_start();
+void bambuddy_apply();                                    // g_set.bbAddr / bbKey changed
+bool bambuddy_parse(const char* in, char* host, size_t n, uint16_t& port);   // false: no usable address
+bool bambuddy_server(char* host, size_t n, uint16_t& port, char* key, size_t kn);   // for the camera, false: not set up
+void bambuddy_info(char* out, size_t n);                  // connection, for the settings page
+void bambuddy_plate_clear(uint8_t slot);                  // the button
+bool bambuddy_result(uint8_t slot, bool& ok, const char*& msg);   // true once after the button was pressed
+
 // ---- discover.cpp: network search for Creality / Prusa (while the add-printer sheet is open) ----
 void discover_start();
 void discover_check(const char* ip);   // test one address (serial command)
@@ -256,7 +269,6 @@ void     camera_resize(int maxW, int maxH);                // from the next pict
 void     camera_stop();
 // px: new picture (RGB565, owned by the caller now) or null; msg: the reason when failed
 CamState camera_poll(uint16_t*& px, int& w, int& h, char* msg, size_t n);
-bool     bambuddy_address(const char* in, char* out, size_t n);   // "http://host/..." -> "host:8000", false: unusable
 
 // ---- history.cpp ----
 void history_init();

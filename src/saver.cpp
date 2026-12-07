@@ -356,7 +356,7 @@ static void updatePills(bool force) {
     if (!ui_online(s)) continue;
     list[n++] = s;
     char k[24];
-    snprintf(k, sizeof(k), "%u:%u:%d;", s, (unsigned)ui_job(s), g_snap[s].percent);
+    snprintf(k, sizeof(k), "%u:%u:%d%s;", s, (unsigned)ui_job(s), g_snap[s].percent, ui_plate(s) ? "p" : "");
     strlcat(key, k, sizeof(key));
   }
   if (!force && !strcmp(key, pillKey)) return;
@@ -368,7 +368,7 @@ static void updatePills(bool force) {
   for (int i = 0; i < n; i++) {
     uint8_t s = list[i];
     JobState j = ui_job(s);
-    lv_color_t col = j == ST_IDLE ? lv_color_white() : ui_state_color(s);
+    lv_color_t col = ui_plate(s) ? C_ORANGE : j == ST_IDLE ? lv_color_white() : ui_state_color(s);   // orange: clear the plate
     bool pct = jobActive(j);
     int row = i / 4, inRow = (row == rows - 1) ? n - row * 4 : perRow;
     int x0 = (SCREEN_W - (inRow * pw + (inRow - 1) * gap)) / 2;

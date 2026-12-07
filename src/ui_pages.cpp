@@ -596,57 +596,19 @@ void settings_name_edit() {
   lv_obj_add_event_cb(kb, nameSave, LV_EVENT_READY, nullptr);
 }
 
-// Bambuddy (camera.cpp): address and API key
-static lv_obj_t *bbOv = nullptr, *bbAddrTa, *bbKeyTa, *bbMsg, *bbKb;
-static void bbFocus(lv_event_t* e) { ui_keyboard_attach(bbKb, (lv_obj_t*)lv_event_get_target(e)); }
-static void bbSave(lv_event_t*) {
-  const char* t = lv_textarea_get_text(bbAddrTa);
-  char addr[sizeof(g_set.bbAddr)] = "";
-  if (t[0] && !bambuddy_address(t, addr, sizeof(addr))) {
-    lv_label_set_text(bbMsg, strcasestr(t, "https:") ? "https is not possible here. Use the address in your network, e.g. 192.168.1.20"
-                                                     : "Please enter an address, e.g. 192.168.1.20");
-    lv_obj_set_style_text_color(bbMsg, C_RED, 0);
-    return;
-  }
-  LOCK();
-  strlcpy(g_set.bbAddr, addr, sizeof(g_set.bbAddr));
-  strlcpy(g_set.bbKey, addr[0] ? lv_textarea_get_text(bbKeyTa) : "", sizeof(g_set.bbKey));
-  UNLOCK();
+// Bambuddy: the connection state changes while the page is open
+static lv_obj_t* bbLbl = nullptr;
+static void bbLblDeleted(lv_event_t*) { bbLbl = nullptr; }
+static void bbSetup(lv_event_t*) { setup_bambuddy_open(); }
+static void bbAskChanged(lv_event_t* e) {
+  g_set.bbAsk = lv_obj_has_state((lv_obj_t*)lv_event_get_target(e), LV_STATE_CHECKED) ? 1 : 0;
   storage_save_settings();
-  ui_overlay_close(bbOv);
-  ui_show_tab(TAB_SETTINGS);
-  ui_toast(addr[0] ? "Bambuddy saved" : "Bambuddy removed");
 }
-static lv_obj_t* bbField(lv_obj_t* b, int x, int w, const char* cap, const char* ph, const char* val, size_t max) {
-  lv_obj_set_pos(ui_label(b, F12, C_DIM, cap), x, 4);
-  lv_obj_t* ta = ui_textarea(b, ph, false);
-  lv_obj_set_pos(ta, x, 22);
-  lv_obj_set_width(ta, w);
-  lv_textarea_set_max_length(ta, max - 1);
-  lv_textarea_set_text(ta, val);
-  lv_obj_add_event_cb(ta, bbFocus, LV_EVENT_FOCUSED, nullptr);
-  return ta;
-}
-static void bbEdit(lv_event_t*) {
-  if (bbOv) return;
-  bbOv = ui_overlay("Camera over Bambuddy", true);
-  lv_obj_add_event_cb(bbOv, [](lv_event_t*) { bbOv = nullptr; }, LV_EVENT_DELETE, nullptr);
-  lv_obj_t* b = ui_overlay_body(bbOv);
-  const int w = (SCREEN_W - 48 - 16) / 2;
-  bbKb = ui_keyboard(b, nullptr);
-  lv_obj_add_event_cb(bbKb, bbSave, LV_EVENT_READY, nullptr);
-  bbAddrTa = bbField(b, 24, w, "ADDRESS", "e.g. 192.168.1.20", g_set.bbAddr, sizeof(g_set.bbAddr));
-  bbKeyTa = bbField(b, 24 + w + 16, w, "API KEY", "only if Bambuddy has a login", g_set.bbKey, sizeof(g_set.bbKey));
-  bbMsg = ui_label(b, F12, C_DIM, "The address you open Bambuddy with, without https (port 8000 can be left out). Your printers are found by their serial number. "
-                                  "API key: Bambuddy > Settings > API keys (read only is enough).");
-  lv_obj_set_pos(bbMsg, 24, 78);
-  lv_obj_set_width(bbMsg, SCREEN_W - 48 - 140);
-  lv_label_set_long_mode(bbMsg, LV_LABEL_LONG_WRAP);
-  lv_obj_t* save = ui_button(b, ICO_CHECK " Save", C_GREEN, true);
-  lv_obj_set_pos(save, SCREEN_W - 24 - 124, 76);
-  lv_obj_set_width(save, 124);
-  lv_obj_add_event_cb(save, bbSave, LV_EVENT_CLICKED, nullptr);
-  ui_focus(bbAddrTa);
+void page_settings_tick() {
+  if (!bbLbl) return;
+  char b[160];
+  bambuddy_info(b, sizeof(b));
+  ui_set_text(bbLbl, b);
 }
 
 void page_settings_build(lv_obj_t* parent) {
@@ -700,16 +662,31 @@ void page_settings_build(lv_obj_t* parent) {
   lv_label_set_text(hint, "Tip: hold the 6 dots on a printer card and drag it to reorder.");
   lv_obj_align(hint, LV_ALIGN_RIGHT_MID, 0, 0);
 
-  // ---- Camera ----
-  s = section(list, ICO_CAMERA, "Camera");
-  r = row(s, 44);
-  if (g_set.bbAddr[0]) snprintf(b, sizeof(b), "Bambuddy:  %s", g_set.bbAddr);
-  else strlcpy(b, "Bambu Lab X1, H2 and P2S: the live camera needs Bambuddy,\na free program on a computer in your network.", sizeof(b));
-  l = ui_label(r, F14, C_DIM, b);
-  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
-  btn = ui_button(r, g_set.bbAddr[0] ? ICO_EDIT " Change" : ICO_ADD " Set up", g_set.bbAddr[0] ? C_TEXT : C_GREEN, false);
+  // ---- Bambuddy ----
+  s = section(list, ICO_CHECK_CIRCLE, "Bambuddy: plate-clear button, camera");
+  r = row(s, 40);
+  bbLbl = ui_label(r, F14, C_DIM, "");
+  lv_obj_set_width(bbLbl, 600);
+  lv_label_set_long_mode(bbLbl, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(bbLbl, lv_font_get_line_height(F14));   // one line, "..."
+  lv_obj_align(bbLbl, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_add_event_cb(bbLbl, bbLblDeleted, LV_EVENT_DELETE, nullptr);
+  page_settings_tick();
+  btn = ui_button(r, g_set.bbAddr[0] ? "Change" : "Set up", C_GREEN, false);
   lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
-  lv_obj_add_event_cb(btn, bbEdit, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(btn, bbSetup, LV_EVENT_CLICKED, nullptr);
+  if (g_set.bbAddr[0]) {
+    r = row(s, 44);
+    l = ui_label(r, F14, C_DIM, "Ask before a plate is confirmed (Bambuddy then starts the next print)");
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t* ask = lv_switch_create(r);
+    lv_obj_set_size(ask, 64, 34);
+    lv_obj_align(ask, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_set_style_bg_color(ask, C_PANEL2, 0);
+    lv_obj_set_style_bg_color(ask, C_GREEN, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    if (g_set.bbAsk) lv_obj_add_state(ask, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(ask, bbAskChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+  }
 
   // ---- Display ----
   s = section(list, ICO_SCHEDULE, "Display & Time");

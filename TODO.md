@@ -33,3 +33,6 @@ Known issues and planned changes for a later release.
   type of each model, ACE slot `status` values. Photon: are `elapsed` / `remaining` really
   seconds, the exact pause / resume commands.
 
+- [ ] **Bambuddy plate-clear button: test on a real display.**
+  `src/bambuddy.cpp` was tested on a PC (the real UI and network code with a simulated screen)
+  against a real Bambuddy server, not on the board yet.

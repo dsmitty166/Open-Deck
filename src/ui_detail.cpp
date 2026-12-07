@@ -247,10 +247,26 @@ void cmd_speed(uint8_t s, int level) {
   ui_toast("Speed changed");
 }
 
+// Bambuddy starts the next queued print as soon as the plate is confirmed, so by default the
+// display asks: with several cards side by side the wrong one is tapped easily.
+static void plateConfirmed(void* u) { bambuddy_plate_clear((uint8_t)(intptr_t)u); }
+
+void cmd_plate_clear(uint8_t s) {
+  if (!ui_plate(s) || ui_plate_new(s) || g_snap[s].plate != PLATE_WAITING) return;
+  if (!g_set.bbAsk) { bambuddy_plate_clear(s); return; }
+  char t[128];
+  snprintf(t, sizeof(t), "Is the build plate of %s empty? Bambuddy may start the next print right away.", g_snapCfg[s].name);
+  ui_confirm("Plate cleared?", t, "Confirm", C_GREEN, plateConfirmed, (void*)(intptr_t)s);
+}
+
 // ---------------------------------------------------------------------
 //  Build
 // ---------------------------------------------------------------------
-static void pauseCb(lv_event_t*) { if (detSlot >= 0) cmd_pause_resume(detSlot); }
+static void pauseCb(lv_event_t*) {   // Pause / Resume, or "Plate cleared" when nothing is printing
+  if (detSlot < 0) return;
+  if (ui_plate(detSlot)) cmd_plate_clear(detSlot);
+  else cmd_pause_resume(detSlot);
+}
 static void stopCb(lv_event_t*) { if (detSlot >= 0) cmd_stop(detSlot); }
 static void lightCb(lv_event_t*) { if (detSlot >= 0) cmd_light(detSlot); }
 static void speedCb(lv_event_t* e) {
@@ -532,8 +548,10 @@ void detail_update(uint8_t s) {
   ui_set_text(dFinish, b);
 
   bool canPause = on && job;
-  ui_set_text(bPauseLbl, j == ST_PAUSE ? ICO_PLAY " Resume" : ICO_PAUSE " Pause");
-  setEnabled(bPause, canPause);
+  bool plate = ui_plate(s);
+  if (plate) ui_set_text(bPauseLbl, st.plate == PLATE_SENDING ? "Sending..." : ICO_CHECK " Plate cleared");
+  else ui_set_text(bPauseLbl, j == ST_PAUSE ? ICO_PLAY " Resume" : ICO_PAUSE " Pause");
+  setEnabled(bPause, canPause || (plate && st.plate == PLATE_WAITING));
   setEnabled(bStop, canPause);
   bool prusa = printer_brand(s) == BRAND_PRUSA;   // PrusaLink has no light or speed command
   bool resin = ui_resin(s);                         // resin printers: no light, no speed steps
@@ -639,6 +657,7 @@ static void menuItemCb(lv_event_t* e) {
     case 2: cmd_stop(s); break;
     case 3: cmd_light(s); break;
     case 4: setup_printer_form(s, nullptr); break;
+    case 5: cmd_plate_clear(s); break;
   }
 }
 
@@ -656,7 +675,9 @@ void printer_menu(uint8_t s, lv_obj_t* anchor) {
   bool on = ui_online(s);
   bool canPause = on && jobActive(j);
   struct Item { const char* text; int action; bool enabled; lv_color_t col; };
+  bool plate = ui_plate(s) && g_snap[s].plate == PLATE_WAITING;   // Bambuddy
   const Item items[] = {
+    { ICO_CHECK "  Plate cleared", 5, plate, C_GREEN },
     { ICO_INFO "  Details", 0, true, C_TEXT },
     { j == ST_PAUSE ? ICO_PLAY "  Resume" : ICO_PAUSE "  Pause", 1, canPause, C_TEXT },
     { ICO_STOP "  Stop print", 2, canPause, C_ORANGE },
@@ -664,6 +685,7 @@ void printer_menu(uint8_t s, lv_obj_t* anchor) {
     { ICO_EDIT "  Edit printer", 4, true, C_TEXT },
   };
   for (const Item& it : items) {
+    if (it.action == 5 && !plate) continue;
     lv_obj_t* b = lv_button_create(m);
     lv_obj_remove_style_all(b);
     lv_obj_set_size(b, lv_pct(100), 44);

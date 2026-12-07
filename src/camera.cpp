@@ -2,7 +2,7 @@
 // pictures are supported; H.264 video (Bambu X1 / H2 / P2S, Creality K2 / SparkX, Elegoo resin,
 // Anycubic) is too heavy to decode on this chip. For Bambu Lab printers Bambuddy can convert it.
 //   Bambu Lab, all     Bambuddy (github.com/maziggy/bambuddy) on a computer in the network, if
-//                      its address is set (Settings > Camera): MJPEG
+//                      its address is set (Settings > Bambuddy): MJPEG
 //   Bambu Lab A1 / P1  port 6000, TLS, LAN access code: after an 80-byte login the printer
 //                      keeps sending JPEG pictures, each with a 16-byte header
 //   Creality K1        MJPEG streamer on port 8080
@@ -57,7 +57,8 @@ static struct {
   CamUrl        url[2];         // HTTP cameras: addresses to try
   uint8_t       urls;
   uint32_t      idleMs;         // no data for this long: connection lost
-  char          bbAddr[64], bbKey[64];   // Bambuddy
+  char          bbHost[64], bbKey[65];   // Bambuddy
+  uint16_t      bbPort;
   uint32_t      logAt, logFrames, logDecode;
 } job;
 
@@ -156,7 +157,7 @@ static bool readN(WiFiClientSecure& c, uint8_t* buf, size_t n) {
   return got == n;
 }
 
-static const char* const NEEDS_BAMBUDDY = "This camera needs Bambuddy (Settings > Camera)";
+static const char* const NEEDS_BAMBUDDY = "This camera needs Bambuddy (Settings > Bambuddy)";
 
 static void bambuCamera() {
   IPAddress ip;
@@ -391,26 +392,12 @@ static void httpCameras() {
 //    GET  /api/v1/printers/<id>/camera/stream       MJPEG, 1920 x 1080
 //  Bambuddy reads the printer's camera once and shares it between all viewers.
 // ---------------------------------------------------------------------
-bool bambuddy_address(const char* in, char* out, size_t n) {
-  while (*in == ' ') in++;
-  if (!strncasecmp(in, "http://", 7)) in += 7;
-  size_t len = strcspn(in, "/ ");
-  if (strstr(in, "://") || !len || in[0] == ':' || len + 6 > n) return false;   // https: not possible here
-  strlcpy(out, in, len + 1);
-  const char* col = strchr(out, ':');
-  if (!col) strlcat(out, ":8000", n);
-  else if (atoi(col + 1) < 1 || atoi(col + 1) > 65535) return false;
-  return true;
-}
-
 static void bambuddyCamera() {
-  char host[64], token[80] = "";
-  uint16_t port = 8000;
-  splitHost(job.bbAddr, strlen(job.bbAddr), host, sizeof(host), port);
+  char token[80] = "";
   const size_t N = 96 * 1024;   // about 1 KB per printer
   if (!reserve(N)) return;
   size_t n = 0;
-  int st = http_request(host, port, "GET", "/api/v1/printers/", "", job.bbKey, job.jpg, N, &n, nullptr, 0, 6000);
+  int st = http_request(job.bbHost, job.bbPort, "GET", "/api/v1/printers/", "", job.bbKey, job.jpg, N, &n, nullptr, 0, 6000);
   if (!alive()) return;
   int id = -1;
   if (st == 200) {
@@ -422,23 +409,23 @@ static void bambuddyCamera() {
         if (!strcasecmp(p["serial_number"] | "", job.pc.serial)) id = p["id"] | -1;
   }
   if (st == 200 && id >= 0 && job.bbKey[0]) {
-    st = http_request(host, port, "POST", "/api/v1/printers/camera/stream-token", "", job.bbKey, job.jpg, N, &n, nullptr, 0, 6000);
+    st = http_request(job.bbHost, job.bbPort, "POST", "/api/v1/printers/camera/stream-token", "", job.bbKey, job.jpg, N, &n, nullptr, 0, 6000);
     JsonDocument doc;
     if (st == 200 && !deserializeJson(doc, (const char*)job.jpg, n)) strlcpy(token, doc["token"] | "", sizeof(token));
     if (!alive()) return;
   }
   if (st != 200 || id < 0) {
-    Serial.printf("[%s] camera: Bambuddy %s:%u -> %d, printer %d\n", job.pc.name, host, port, st, id);
-    setMsg(st < 0 ? "Bambuddy not reachable (Settings > Camera)"
-           : st == 401 || st == 403 ? (job.bbKey[0] ? "Bambuddy refuses the API key (Settings > Camera)"
-                                                    : "Bambuddy needs an API key (Settings > Camera)")
-           : st != 200 ? "No Bambuddy at this address (Settings > Camera)"
+    Serial.printf("[%s] camera: Bambuddy %s:%u -> %d, printer %d\n", job.pc.name, job.bbHost, job.bbPort, st, id);
+    setMsg(st < 0 ? "Bambuddy not reachable (Settings > Bambuddy)"
+           : st == 401 || st == 403 ? (job.bbKey[0] ? "Bambuddy refuses the API key (Settings > Bambuddy)"
+                                                    : "Bambuddy needs an API key (Settings > Bambuddy)")
+           : st != 200 ? "No Bambuddy at this address (Settings > Bambuddy)"
                        : "This printer is not in Bambuddy");
     return;
   }
   CamUrl u;
-  strlcpy(u.host, host, sizeof(u.host));
-  u.port = port;
+  strlcpy(u.host, job.bbHost, sizeof(u.host));
+  u.port = job.bbPort;
   // 5 pictures/s is more than the display can show; Bambuddy skips what is too much
   snprintf(u.path, sizeof(u.path), "/api/v1/printers/%d/camera/stream?fps=5%s%s", id, token[0] ? "&token=" : "", token);
   uint32_t before = job.frames;
@@ -446,7 +433,7 @@ static void bambuddyCamera() {
   st = httpCamera(u, "", "");
   job.idleMs = IDLE_MS;
   if (job.frames == before && !job.bad)
-    setMsg(st == 401 || st == 403 ? "Bambuddy refuses the API key (Settings > Camera)" : "Bambuddy gets no picture from the printer");
+    setMsg(st == 401 || st == 403 ? "Bambuddy refuses the API key (Settings > Bambuddy)" : "Bambuddy gets no picture from the printer");
 }
 
 // models whose camera sends only H.264 video (X1, X1E, X2, P2S, H2 and H3 series)
@@ -457,7 +444,7 @@ static bool sendsVideo(const char* model) {
 }
 
 static void bambuCameras() {
-  if (!job.bbAddr[0]) {
+  if (!job.bbHost[0]) {
     if (sendsVideo(job.pc.model)) setMsg(NEEDS_BAMBUDDY);
     else bambuCamera();
     return;
@@ -509,8 +496,6 @@ static void camTask(void*) {
     memset(&job, 0, sizeof(job));
     job.gen = camGen;
     job.idleMs = IDLE_MS;
-    strlcpy(job.bbAddr, g_set.bbAddr, sizeof(job.bbAddr));
-    strlcpy(job.bbKey, g_set.bbKey, sizeof(job.bbKey));
     if (slot >= 0) {
       job.slot = slot;
       job.pc = g_slots[slot].cfg;
@@ -520,6 +505,7 @@ static void camTask(void*) {
     UNLOCK();
     if (slot < 0 || job.gen == done) continue;
     done = job.gen;
+    bambuddy_server(job.bbHost, sizeof(job.bbHost), job.bbPort, job.bbKey, sizeof(job.bbKey));
     runView();
   }
 }

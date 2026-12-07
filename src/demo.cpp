@@ -70,7 +70,9 @@ static void fill(PrinterState& s, uint8_t i, Phase ph) {
     case PH_PREPARE: s.state = ST_PREPARE; s.percent = 2; s.remainingMin = 165; s.nozzle = 150; s.bed = 52; s.layer = 0; break;
     case PH_PAUSE:   s.state = ST_PAUSE; s.percent = 67; s.remainingMin = 45; break;
     case PH_FINISH:  s.state = ST_FINISH; s.percent = 100; s.remainingMin = 0; s.finishedAt = now - 27 * 60;
-                     s.nozzle = 41; s.bed = 38; s.nozzleTarget = 0; s.bedTarget = 0; break;
+                     s.nozzle = 41; s.bed = 38; s.nozzleTarget = 0; s.bedTarget = 0;
+                     if (i & 1) s.plate = PLATE_WAITING;   // every second one with Bambuddy
+                     break;
     case PH_FAILED:  s.state = ST_FAILED; s.percent = 35; s.finishedAt = now - 60; s.hmsCount = 1;
                      s.hms[0][0] = 0x03000100; s.hms[0][1] = 0x00010007; break;
     case PH_IDLE:    s.state = ST_IDLE; s.nozzle = 28; s.bed = 25; s.nozzleTarget = 0; s.bedTarget = 0; break;

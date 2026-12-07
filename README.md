@@ -52,7 +52,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 - Up to **8 printers** as cards, 4 per row, scroll for more. Hold the 6 dots on a card and drag it to change the order.
 - The **card edge color** shows the state: green printing / preparing, yellow paused, red failed, blue finished, white idle, orange wrong access code, no edge offline.
 - **Progress ring** with the **preview image** of the model (in color), time left and finish time.
-- Buttons right on the card: **Resume**, **Dismiss** (finished / failed), **Edit printer** (wrong access code).
+- Buttons right on the card: **Resume**, **Dismiss** (finished / failed), **Edit printer** (wrong access code), **Plate cleared** (with [Bambuddy](#bambuddy-plate-clear-button)).
 - A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa, Snapmaker U1, generic Klipper, Elegoo Centauri / Neptune / Saturn / Mars, Anycubic Kobra / Kobra S1 / Photon) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
 
 **Details and control**
@@ -158,8 +158,7 @@ Without a stored file the card shows ring and time, but no picture.
 These printers send their camera as H.264 video, which the display cannot decode. [Bambuddy](https://github.com/maziggy/bambuddy), a free program on an always-on computer in your network (Docker), converts it into pictures.
 
 1. Set up Bambuddy with your printers, and check that it shows their cameras (on the printer: **LAN Mode Liveview** on).
-2. On the display: **Settings → Camera → Set up**, and enter the address of the computer. Only the address in your own network works, not https. Open Deck finds your printers there by their **serial number**.
-3. Only if Bambuddy has a login: create an API key in Bambuddy (reading the status is enough) and enter it too. Easier than on the touchscreen: over USB, with the serial command `bambuddy <address> <key>`.
+2. On the display: **Settings → Bambuddy → Set up**, and enter the address of the computer (e.g. `192.168.1.20`) and, only if Bambuddy has a login, an API key. It is the same setting as for the [plate-clear button](#bambuddy-plate-clear-button); for the camera alone a key with **Read Status** is enough.
 
 When an address is set, Bambuddy is used for all Bambu Lab printers it knows, also A1 and P1: most printers serve only one viewer at a time, and Bambuddy shares the picture. Whoever looks first sets the picture rate for all.
 
@@ -175,6 +174,21 @@ Format the card as **FAT32** and insert it before switching the display on. Open
 
 **The backup file contains your WiFi password, the printers' access codes / passwords and the Bambuddy API key in plain text.** Keep the card at home, and don't share the file.
 
+## Bambuddy: plate-clear button
+
+Optional, for Bambu Lab printers that are managed by [Bambuddy](https://bambuddy.cool), a print farm server in your own network. After a print Bambuddy holds the queue until somebody confirms that the build plate is empty. Open Deck does what the [BamButton](https://wiki.bambuddy.cool/community/bambutton/) does, for all printers at once: while Bambuddy waits, the card shows a blinking **Plate cleared** button. Take the print off, tap it, and Bambuddy starts the next queued print.
+
+1. In Bambuddy: switch on **Require plate-clear confirmation** in the settings.
+2. In Bambuddy: **Settings → API Keys**, create a key with **Read Status** and **Control Printer** (this one is off by default). Not needed if your Bambuddy has no login.
+3. On the display: **Settings → Bambuddy → Set up**, enter the address (e.g. `192.168.1.20:8000`) and the key. The key is long; it can also be pasted over USB, in a serial monitor at 115200 baud: `set bbkey bb_…`
+
+The printers are matched by their serial number; there is nothing else to set up. Good to know:
+
+- **The next print may start right away**, so the display asks before it confirms a plate. Switch that off in the settings for one-tap confirmation.
+- The button is also on the detail page and in the card's menu, and works while the printer is switched off. In the screensaver, printers that wait are orange.
+- If Bambuddy cannot be reached, the plate is *not* confirmed and the display says so. If it stays away, the button disappears until it is back.
+- Plain `http` in the local network only, no `https`.
+
 ## Updates over WiFi
 
 After the first install the display appears in the network as `open-deck`: `pio run -t upload --upload-port open-deck.local`. To protect updates, set `OTA_PASSWORD` in `src/config.h` before building.
@@ -185,6 +199,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
 - **"Wrong code":** Bambu access code or PrusaLink password is wrong (Klipper: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
 - **"LAN mode off"** (Anycubic Kobra): switch on LAN mode on the printer (Settings → Network); the display connects again by itself within half a minute.
+- **No "Plate cleared" button** (Bambuddy): Settings → Bambuddy shows whether the server answers, accepts the key and knows your printers (compare the serial numbers).
 - **Camera:** printers that only stream H.264 video (Creality K2 / SparkX, Elegoo resin, Anycubic) are not supported; decoding video is too heavy for the display. Bambu X1 / H2 / P2S need [Bambuddy](#camera-of-bambu-lab-x1-h2-and-p2s-bambuddy). A few pictures per second are normal (expected: about 3 at 1920 × 1080, more for smaller pictures). The Bambu A1 / P1 cameras send only about one per second or less. The serial log shows picture size, rate and decoding time.
 
 ## Settings at build time (`src/config.h`)
@@ -214,6 +229,7 @@ The file holds no personal data: WiFi and printers are entered on the touchscree
 | `src/moonraker.cpp` | Klipper / Snapmaker U1 driver (Moonraker HTTP API) |
 | `src/elegoo.cpp` | Elegoo driver (SDCP V3 over WebSocket; Neptune 4 goes to the Moonraker driver) |
 | `src/anycubic.cpp` | Anycubic driver (Kobra LAN mode: HTTP login + MQTT over TLS; Photon: TCP 6000) |
+| `src/bambuddy.cpp` | Bambuddy server (HTTP API): connection, plate-clear button |
 | `src/discover.cpp` | network search for Creality / Prusa / Klipper / Elegoo / Anycubic |
 | `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink, Moonraker), SD cache |
 | `src/camera.cpp`, `src/jpeg.cpp` | live camera view (JPEG / MJPEG cameras, Bambuddy); JPEG decoder |
@@ -238,7 +254,7 @@ Commands that can run before the picture is taken, or in any serial monitor:
 - `tab 0`–`tab 3`, `detail N`, `filament N`, `edit N`, `add`, `name`, `saver`, `close`, `scroll Y`
 - `tap X Y` (simulated touch), `mem` (memory and stack)
 - test mode: `demo 1|0`, `docs 1` (plain top bar), `hold N` (fixed sample states)
-- `theme N`, `set bright|nmode|nfrom|nto|sbg …`, `backup`
+- `theme N`, `set bright|nmode|nfrom|nto|sbg|bbaddr|bbkey|bbask …`, `backup`
 
 The full list is at the top of `src/serial_cmd.cpp`. Pictures are stretched to 862×480 because the panel's pixels are not square.
 
@@ -257,4 +273,4 @@ Third-party parts keep their own licenses:
 - Libraries (downloaded at build time): LVGL (MIT), ArduinoJson (MIT), ESP_NEW_JPEG (Espressif MIT License, only for Espressif chips).
 - Web installer: ESP Web Tools (Apache License 2.0), loaded from a CDN.
 
-Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality, Prusa Research, Snapmaker, Elegoo or Anycubic. All product names are trademarks of their owners.
+Open Deck is an independent project and is not affiliated with or endorsed by Bambu Lab, Creality, Prusa Research, Snapmaker, Elegoo, Anycubic, Bambuddy or BamButton. All product names are trademarks of their owners.
