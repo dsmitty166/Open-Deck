@@ -1,6 +1,8 @@
 // Live camera view of one printer (opened from the detail page). Cameras that send JPEG
 // pictures are supported; H.264 video (Bambu X1 / H2 / P2S, Creality K2 / SparkX, Elegoo resin,
-// Anycubic) is too heavy to decode on this chip.
+// Anycubic) is too heavy to decode on this chip. For Bambu Lab printers Bambuddy can convert it.
+//   Bambu Lab, all     Bambuddy (github.com/maziggy/bambuddy) on a computer in the network, if
+//                      its address is set (Settings > Camera): MJPEG
 //   Bambu Lab A1 / P1  port 6000, TLS, LAN access code: after an 80-byte login the printer
 //                      keeps sending JPEG pictures, each with a 16-byte header
 //   Creality K1        MJPEG streamer on port 8080
@@ -24,9 +26,10 @@
 #define JPG_MAX      (2 * 1024 * 1024)
 #define PSRAM_SPARE  (256 * 1024)   // stays free for the printer connections and previews
 #define IDLE_MS      10000    // no data for this long: connection lost
+#define BAMBUDDY_MS  20000    // the same for Bambuddy: starting the video conversion takes a moment
 #define SNAP_MS      700      // snapshot cameras: one picture every ... ms
 #define RETRY_MS     2000     // connection lost: next attempt
-#define MAX_RETRIES  5
+#define MAX_RETRIES  15
 
 // ---------------------------------------------------------------------
 //  Shared with the UI (LOCK / UNLOCK)
@@ -43,7 +46,7 @@ static TaskHandle_t camTaskH = nullptr;
 // ---------------------------------------------------------------------
 //  The view the task is working on (only used by the task)
 // ---------------------------------------------------------------------
-struct CamUrl { char host[64]; uint16_t port; char path[128]; };
+struct CamUrl { char host[64]; uint16_t port; char path[192]; };
 static struct {
   uint32_t      gen;
   uint8_t       slot, brand;
@@ -55,8 +58,10 @@ static struct {
   uint32_t      frames;         // pictures shown so far
   uint8_t       bad;            // pictures in a row that could not be decoded
   int           halfFor;        // memory was too short for pictures of this width: half the size
-  CamUrl        url[4];         // HTTP cameras: addresses to try
+  CamUrl        url[2];         // HTTP cameras: addresses to try
   uint8_t       urls;
+  uint32_t      idleMs;         // no data for this long: connection lost
+  char          bbAddr[64], bbKey[64];   // Bambuddy
   uint32_t      logAt, logFrames, logDecode;
 } job;
 
@@ -246,12 +251,14 @@ static bool readN(WiFiClientSecure& c, uint8_t* buf, size_t n) {
       int r = c.read(buf + got, min((size_t)av, n - got));
       if (r > 0) { got += r; t0 = millis(); }
     } else {
-      if (!c.connected() || millis() - t0 > IDLE_MS) return false;
+      if (!c.connected() || millis() - t0 > job.idleMs) return false;
       vTaskDelay(pdMS_TO_TICKS(5));
     }
   }
   return got == n;
 }
+
+static const char* const NEEDS_BAMBUDDY = "This camera needs Bambuddy (Settings > Camera)";
 
 static void bambuCamera() {
   IPAddress ip;
@@ -272,7 +279,7 @@ static void bambuCamera() {
     uint32_t size = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
     if (size < 100 || size > JPG_MAX) {
       // H2 / X1 series answer with an error here: their camera is an RTSPS video stream
-      setMsg("This printer's camera sends H.264 video - not supported");
+      setMsg(NEEDS_BAMBUDDY);
       break;
     }
     if (!reserve(size)) break;
@@ -294,7 +301,7 @@ struct BodyReader {
   // some bytes of the body; 0: the stream ended, stalled or the view was closed
   int some(uint8_t* dst, size_t n) {
     uint32_t t0 = millis();
-    while (alive() && millis() - t0 < IDLE_MS) {
+    while (alive() && millis() - t0 < job.idleMs) {
       int r = http_read(a, dst, n);
       if (r > 0) return r;
       if (r < 0) return 0;
@@ -384,7 +391,9 @@ static int httpCamera(const CamUrl& u, const char* user, const char* pass) {
     uint32_t took = millis() - t0;
     if (took < SNAP_MS && !pauseMs(SNAP_MS - took)) break;
   }
-  Serial.printf("[%s] camera: http://%s:%u%s -> %d\n", job.pc.name, u.host, u.port, u.path, st);
+  const char* secret = strstr(u.path, "token=");   // not into the log
+  Serial.printf("[%s] camera: http://%s:%u%.*s -> %d\n", job.pc.name, u.host, u.port,
+                (int)(secret ? secret - u.path : strlen(u.path)), u.path, st);
   return st;
 }
 
@@ -394,6 +403,13 @@ static void addUrl(const char* host, uint16_t port, const char* path) {
   strlcpy(u.host, host, sizeof(u.host));
   u.port = port;
   snprintf(u.path, sizeof(u.path), "%s%s", path[0] == '/' ? "" : "/", path);
+}
+
+// "host:port" (port may be missing) -> host, port
+static void splitHost(const char* s, size_t len, char* host, size_t n, uint16_t& port) {
+  strlcpy(host, s, min(n, len + 1));
+  char* col = strchr(host, ':');
+  if (col) { *col = 0; port = (uint16_t)atoi(col + 1); }
 }
 
 // a webcam address from Moonraker: "http://host:port/path" or "/path" (same host, web server on port 80)
@@ -406,10 +422,8 @@ static void addWebcamUrl(const char* url) {
   const char* h = url + 7;
   const char* sl = strchr(h, '/');
   char host[64];
-  strlcpy(host, h, sl ? min(sizeof(host), (size_t)(sl - h) + 1) : sizeof(host));
   uint16_t port = 80;
-  char* col = strchr(host, ':');
-  if (col) { *col = 0; port = (uint16_t)atoi(col + 1); }
+  splitHost(h, sl ? sl - h : strlen(h), host, sizeof(host), port);
   bool self = !host[0] || !strcmp(host, "localhost") || !strcmp(host, "127.0.0.1");
   addUrl(self ? job.pc.ip : host, port, sl ? sl : "/");
 }
@@ -473,6 +487,95 @@ static void httpCameras() {
 }
 
 // ---------------------------------------------------------------------
+//  Bambu Lab over Bambuddy
+//    GET  /api/v1/printers/                         all printers: which one has our serial number?
+//    POST /api/v1/printers/camera/stream-token      with an API key: pass for the camera
+//    GET  /api/v1/printers/<id>/camera/stream       MJPEG, 1920 x 1080
+//  Bambuddy reads the printer's camera once and shares it between all viewers.
+// ---------------------------------------------------------------------
+bool bambuddy_address(const char* in, char* out, size_t n) {
+  while (*in == ' ') in++;
+  if (!strncasecmp(in, "http://", 7)) in += 7;
+  size_t len = strcspn(in, "/ ");
+  if (strstr(in, "://") || !len || in[0] == ':' || len + 6 > n) return false;   // https: not possible here
+  strlcpy(out, in, len + 1);
+  const char* col = strchr(out, ':');
+  if (!col) strlcat(out, ":8000", n);
+  else if (atoi(col + 1) < 1 || atoi(col + 1) > 65535) return false;
+  return true;
+}
+
+static void bambuddyCamera() {
+  char host[64], token[80] = "";
+  uint16_t port = 8000;
+  splitHost(job.bbAddr, strlen(job.bbAddr), host, sizeof(host), port);
+  const size_t N = 96 * 1024;   // about 1 KB per printer
+  if (!reserve(N)) return;
+  size_t n = 0;
+  int st = http_request(host, port, "GET", "/api/v1/printers/", "", job.bbKey, job.jpg, N, &n, nullptr, 0, 6000);
+  if (!alive()) return;
+  int id = -1;
+  if (st == 200) {
+    JsonDocument filter, doc;
+    filter[0]["id"] = true;
+    filter[0]["serial_number"] = true;
+    if (!deserializeJson(doc, (const char*)job.jpg, n, DeserializationOption::Filter(filter)))
+      for (JsonObjectConst p : doc.as<JsonArrayConst>())
+        if (!strcasecmp(p["serial_number"] | "", job.pc.serial)) id = p["id"] | -1;
+  }
+  if (st == 200 && id >= 0 && job.bbKey[0]) {
+    st = http_request(host, port, "POST", "/api/v1/printers/camera/stream-token", "", job.bbKey, job.jpg, N, &n, nullptr, 0, 6000);
+    JsonDocument doc;
+    if (st == 200 && !deserializeJson(doc, (const char*)job.jpg, n)) strlcpy(token, doc["token"] | "", sizeof(token));
+    if (!alive()) return;
+  }
+  if (st != 200 || id < 0) {
+    Serial.printf("[%s] camera: Bambuddy %s:%u -> %d, printer %d\n", job.pc.name, host, port, st, id);
+    setMsg(st < 0 ? "Bambuddy not reachable (Settings > Camera)"
+           : st == 401 || st == 403 ? (job.bbKey[0] ? "Bambuddy refuses the API key (Settings > Camera)"
+                                                    : "Bambuddy needs an API key (Settings > Camera)")
+           : st != 200 ? "No Bambuddy at this address (Settings > Camera)"
+                       : "This printer is not in Bambuddy");
+    return;
+  }
+  CamUrl u;
+  strlcpy(u.host, host, sizeof(u.host));
+  u.port = port;
+  // 5 pictures/s is more than the display can show; Bambuddy skips what is too much
+  snprintf(u.path, sizeof(u.path), "/api/v1/printers/%d/camera/stream?fps=5%s%s", id, token[0] ? "&token=" : "", token);
+  uint32_t before = job.frames;
+  job.idleMs = BAMBUDDY_MS;
+  st = httpCamera(u, "", "");
+  job.idleMs = IDLE_MS;
+  if (job.frames == before && !job.bad)
+    setMsg(st == 401 || st == 403 ? "Bambuddy refuses the API key (Settings > Camera)" : "Bambuddy gets no picture from the printer");
+}
+
+// models whose camera sends only H.264 video (X1, X1E, X2, P2S, H2 and H3 series)
+static bool sendsVideo(const char* model) {
+  for (const char* m : { "BL-P001", "BL-P002", "C13", "N6", "N7", "N10" })
+    if (!strcmp(model, m)) return true;
+  return !strncmp(model, "O1", 2) || !strncmp(model, "O2", 2);
+}
+
+static void bambuCameras() {
+  if (!job.bbAddr[0]) {
+    if (sendsVideo(job.pc.model)) setMsg(NEEDS_BAMBUDDY);
+    else bambuCamera();
+    return;
+  }
+  // Bambuddy first, also for A1 / P1: most printers serve only one viewer at a time
+  uint32_t before = job.frames;
+  bambuddyCamera();
+  if (job.frames > before || !alive() || sendsVideo(job.pc.model)) return;
+  char why[sizeof(job.msg)];
+  strlcpy(why, job.msg, sizeof(why));
+  job.bad = 0;
+  bambuCamera();
+  if (job.frames == before) setMsg(why);
+}
+
+// ---------------------------------------------------------------------
 //  Task
 // ---------------------------------------------------------------------
 static void runView() {
@@ -482,7 +585,7 @@ static void runView() {
     job.bad = 0;
     if (g_demo) setMsg("Not available in test mode");
     else if (WiFi.status() != WL_CONNECTED) setMsg("No WiFi connection");
-    else if (job.brand == BRAND_BAMBU) bambuCamera();
+    else if (job.brand == BRAND_BAMBU) bambuCameras();
     else httpCameras();
     if (!alive()) break;
     // It never worked: say why. It worked before: connect again a few times.
@@ -507,6 +610,9 @@ static void camTask(void*) {
     int slot = camSlot;
     memset(&job, 0, sizeof(job));
     job.gen = camGen;
+    job.idleMs = IDLE_MS;
+    strlcpy(job.bbAddr, g_set.bbAddr, sizeof(job.bbAddr));
+    strlcpy(job.bbKey, g_set.bbKey, sizeof(job.bbKey));
     if (slot >= 0) {
       job.slot = slot;
       job.pc = g_slots[slot].cfg;

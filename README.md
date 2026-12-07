@@ -58,7 +58,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 **Details and control**
 - Detail page: nozzle, bed and chamber temperature, fans, print speed (4 steps), light, pause / resume / stop.
 - Loaded filament colors; **Filament page** with all AMS slots of a printer.
-- **Live camera:** the camera button on the detail page shows the picture in the tile, a tap on it full screen. For cameras that send JPEG pictures: Bambu A1 / P1, Creality K1 series, Klipper webcams (MJPEG stream or JPEG snapshot), Elegoo Centauri Carbon (untested), Prusa with a camera on PrusaLink.
+- **Live camera:** the camera button on the detail page shows the picture in the tile, a tap on it full screen. For cameras that send JPEG pictures: Bambu A1 / P1, Creality K1 series, Klipper webcams (MJPEG stream or JPEG snapshot), Elegoo Centauri Carbon (untested), Prusa with a camera on PrusaLink. Bambu X1 / H2 / P2S: with [Bambuddy](#camera-of-bambu-lab-x1-h2-and-p2s-bambuddy).
 - **History** of finished and failed prints with **statistics**: number of prints, success rate, print time, per printer.
 
 **Display**
@@ -153,6 +153,16 @@ All settings are stored on the display (and on the SD card, if one is inserted).
 
 Without a stored file the card shows ring and time, but no picture.
 
+### Camera of Bambu Lab X1, H2 and P2S (Bambuddy)
+
+These printers send their camera as H.264 video, which the display cannot decode. [Bambuddy](https://github.com/maziggy/bambuddy), a free program on an always-on computer in your network (Docker), converts it into pictures.
+
+1. Set up Bambuddy with your printers, and check that it shows their cameras (on the printer: **LAN Mode Liveview** on).
+2. On the display: **Settings → Camera → Set up**, and enter the address of the computer. Only the address in your own network works, not https. Open Deck finds your printers there by their **serial number**.
+3. Only if Bambuddy has a login: create an API key in Bambuddy (reading the status is enough) and enter it too. Easier than on the touchscreen: over USB, with the serial command `bambuddy <address> <key>`.
+
+When an address is set, Bambuddy is used for all Bambu Lab printers it knows, also A1 and P1: most printers serve only one viewer at a time, and Bambuddy shares the picture. Whoever looks first sets the picture rate for all.
+
 ## SD card
 
 Format the card as **FAT32** and insert it before switching the display on. Open Deck creates these folders:
@@ -163,7 +173,7 @@ Format the card as **FAT32** and insert it before switching the display on. Open
 | `/opendeck/cache/` | preview images of print jobs (the newest 60; "Clear previews" in the settings deletes them) |
 | `/opendeck/backup.json` | backup of printers and settings, updated automatically a few seconds after a change |
 
-**The backup file contains your WiFi password and the printers' access codes / passwords in plain text.** Keep the card at home, and don't share the file.
+**The backup file contains your WiFi password, the printers' access codes / passwords and the Bambuddy API key in plain text.** Keep the card at home, and don't share the file.
 
 ## Updates over WiFi
 
@@ -175,7 +185,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
 - **"Wrong code":** Bambu access code or PrusaLink password is wrong (Klipper: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
 - **"LAN mode off"** (Anycubic Kobra): switch on LAN mode on the printer (Settings → Network); the display connects again by itself within half a minute.
-- **Camera:** printers that only stream H.264 video (Bambu X1 / H2 / P2S, Creality K2 / SparkX, Elegoo resin, Anycubic) are not supported; decoding video is too heavy for the display. A few pictures per second are normal, or fewer: the Bambu A1 / P1 cameras send only about one per second or less. The serial log shows picture size, rate and decoding time.
+- **Camera:** printers that only stream H.264 video (Creality K2 / SparkX, Elegoo resin, Anycubic) are not supported; decoding video is too heavy for the display. Bambu X1 / H2 / P2S need [Bambuddy](#camera-of-bambu-lab-x1-h2-and-p2s-bambuddy). A few pictures per second are normal, or fewer: the Bambu A1 / P1 cameras send only about one per second or less. The serial log shows picture size, rate and decoding time.
 
 ## Settings at build time (`src/config.h`)
 

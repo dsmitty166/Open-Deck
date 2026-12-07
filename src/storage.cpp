@@ -40,6 +40,8 @@ void storage_load() {
   g_set.nightTo = prefs.isKey("nto") ? prefs.getUChar("nto", 7) : 7;
   if (!prefs.isKey("sbg") || !prefs.getString("sbg", g_set.saverBg, sizeof(g_set.saverBg))) g_set.saverBg[0] = 0;
   g_set.saverOff = prefs.isKey("soff") ? prefs.getUChar("soff", 0) : 0;
+  if (prefs.isKey("bba")) prefs.getString("bba", g_set.bbAddr, sizeof(g_set.bbAddr));
+  if (prefs.isKey("bbk")) prefs.getString("bbk", g_set.bbKey, sizeof(g_set.bbKey));
 
   for (uint8_t i = 0; i < MAX_PRINTERS; i++) {
     char k[4];
@@ -131,7 +133,10 @@ void storage_save_settings() {
   putU8("nfrom", g_set.nightFrom);
   putU8("nto", g_set.nightTo);
   putU8("soff", g_set.saverOff);
-  if (!prefs.isKey("sbg") || prefs.getString("sbg", "") != String(g_set.saverBg)) prefs.putString("sbg", g_set.saverBg);
+  auto putStr = [](const char* k, const char* v) { if (!prefs.isKey(k) || prefs.getString(k, "") != String(v)) prefs.putString(k, v); };
+  putStr("sbg", g_set.saverBg);
+  putStr("bba", g_set.bbAddr);
+  putStr("bbk", g_set.bbKey);
   board_resync();
 }
 

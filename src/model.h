@@ -123,6 +123,8 @@ struct Settings {
   uint8_t nightFrom, nightTo;     // hours
   char    saverBg[40];            // screensaver background: "" standard, "*" random, else file in /sd/backgrounds
   uint8_t saverOff;               // 1 = instead of the clock screensaver the screen turns off (tap to wake)
+  char    bbAddr[64];             // Bambuddy "host:port" ("" = not used), camera of Bambu X1 / H2 / P2S (camera.cpp)
+  char    bbKey[64];              // API key, only when Bambuddy has a login. Both: written under LOCK()
 };
 
 extern SemaphoreHandle_t g_mtx;
@@ -254,6 +256,7 @@ void     camera_resize(int maxW, int maxH);                // from the next pict
 void     camera_stop();
 // px: new picture (RGB565, owned by the caller now) or null; msg: the reason when failed
 CamState camera_poll(uint16_t*& px, int& w, int& h, char* msg, size_t n);
+bool     bambuddy_address(const char* in, char* out, size_t n);   // "http://host/..." -> "host:8000", false: unusable
 
 // ---- history.cpp ----
 void history_init();

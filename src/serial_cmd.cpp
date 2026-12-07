@@ -18,6 +18,7 @@
 //   theme N       look (0 Bambu Lab, 1 White, 2 Prusa, 3 Colorful), restarts
 //   set K V       bright 40-100, nmode 0-2, nfrom / nto hour, sbg file ("-" = standard, "*" = random),
 //                 soff 0|1 (screensaver: clock / screen off)
+//   bambuddy ADDR [KEY]     address and API key of Bambuddy ("-" = none); easier than typing the key on the screen
 //   sdnew P / sdput P B64   write a file on the SD card (P like /backgrounds/x.jpg), in base64 pieces
 //   backup        write the SD backup now
 //   tap X Y [ms]  simulated finger press at X, Y (screen pixels, default 120 ms)
@@ -190,6 +191,15 @@ static void runCommand(char* cmd) {
     else if (!strcmp(key, "sbg")) strlcpy(g_set.saverBg, strcmp(val, "-") ? val : "", sizeof(g_set.saverBg));
     else { Serial.println("#ERR unknown setting"); return; }
     storage_save_settings();
+  } else if (!strcmp(cmd, "bambuddy") && arg) {   // bambuddy <address> [api key]
+    char in[80] = "", key[64] = "", addr[64] = "";
+    sscanf(arg, "%79s %63s", in, key);
+    if (strcmp(in, "-") && !bambuddy_address(in, addr, sizeof(addr))) { Serial.println("#ERR address not usable"); return; }
+    LOCK();
+    strlcpy(g_set.bbAddr, addr, sizeof(g_set.bbAddr));
+    strlcpy(g_set.bbKey, addr[0] ? key : "", sizeof(g_set.bbKey));
+    UNLOCK();
+    storage_save_settings();
   } else if ((!strcmp(cmd, "sdnew") || !strcmp(cmd, "sdput")) && arg) {   // sdnew <path> / sdput <path> <base64>
     char path[64] = "", b64[400] = "";
     sscanf(arg, "%63s %399s", path, b64);
@@ -215,7 +225,7 @@ static void runCommand(char* cmd) {
     uint8_t* t = sd_read(full, len, 32768);
     if (!t) { Serial.println("#ERR not found"); return; }
     for (char* l = strtok((char*)t, "\n"); l; l = strtok(nullptr, "\n"))
-      if (!strstr(l, "\"pass\"") && !strstr(l, "\"code\"") && !strstr(l, "\"secret\"") && !strstr(l, "\"serial\""))
+      if (!strstr(l, "\"pass\"") && !strstr(l, "\"bbkey\"") && !strstr(l, "\"code\"") && !strstr(l, "\"secret\"") && !strstr(l, "\"serial\""))
         Serial.printf("#T %s\n", l);
     free(t);
   } else if (!strcmp(cmd, "check") && arg) {   // check <ip>: is a Creality / Prusa printer there?

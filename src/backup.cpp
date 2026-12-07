@@ -3,7 +3,7 @@
 //  - "Restore" in the settings writes it back (new display, after a firmware erase ...)
 //  - at start: printers that are in the backup but missing on the display are offered
 //    for restoring (protects against the rare case of a lost printer entry)
-// The file contains the WiFi password and the printers' access codes / passwords in
+// The file contains the WiFi password, API keys and the printers' access codes / passwords in
 // plain text: keep the card at home.
 #include "ui.h"
 #include <ArduinoJson.h>
@@ -32,6 +32,8 @@ bool backup_write() {
   s["nto"] = g_set.nightTo;
   s["sbg"] = g_set.saverBg;
   s["soff"] = g_set.saverOff;
+  s["bbaddr"] = g_set.bbAddr;
+  s["bbkey"] = g_set.bbKey;
   JsonArray order = doc["order"].to<JsonArray>();
   JsonArray arr = doc["printers"].to<JsonArray>();
   LOCK();
@@ -136,6 +138,10 @@ bool backup_restore() {
   g_set.nightFrom = s["nfrom"] | g_set.nightFrom;
   g_set.nightTo = s["nto"] | g_set.nightTo;
   g_set.saverOff = s["soff"] | g_set.saverOff;
+  LOCK();
+  strlcpy(g_set.bbAddr, s["bbaddr"] | g_set.bbAddr, sizeof(g_set.bbAddr));
+  strlcpy(g_set.bbKey, s["bbkey"] | g_set.bbKey, sizeof(g_set.bbKey));
+  UNLOCK();
   storage_save_wifi();
   storage_save_settings();
   // printers: exactly the ones of the backup
