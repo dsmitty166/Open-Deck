@@ -148,6 +148,7 @@ static lv_obj_t *dImg, *dPh, *dJob, *dPct, *dLayer, *dRemain, *dBar, *dFinish;
 static lv_obj_t *bPause, *bPauseLbl, *bStop, *bLightIco, *bLight;
 static lv_obj_t *vWifi, *vNoz, *vBed, *vCham, *vSquares, *vSqBox;
 static lv_obj_t *rBrand, *rModel, *rState, *spBtn[4], *fanV[3], *rMsg;
+static lv_obj_t *qBtn, *qNext, *qMore;   // Bambuddy's queue
 
 // ---------------------------------------------------------------------
 //  Commands (MQTT "request" topic of the printer)
@@ -254,8 +255,9 @@ static void plateConfirmed(void* u) { bambuddy_plate_clear((uint8_t)(intptr_t)u)
 void cmd_plate_clear(uint8_t s) {
   if (!ui_plate(s) || ui_plate_new(s) || g_snap[s].plate != PLATE_WAITING) return;
   if (!g_set.bbAsk) { bambuddy_plate_clear(s); return; }
-  char t[128];
-  snprintf(t, sizeof(t), "Is the build plate of %s empty? Bambuddy may start the next print right away.", g_snapCfg[s].name);
+  char t[200];
+  snprintf(t, sizeof(t), "Is the build plate of %s empty? Bambuddy may start the next print right away%s%s", g_snapCfg[s].name,
+           g_snap[s].next[0] ? ": " : ".", g_snap[s].next);
   ui_confirm("Plate cleared?", t, "Confirm", C_GREEN, plateConfirmed, (void*)(intptr_t)s);
 }
 
@@ -268,6 +270,11 @@ static void pauseCb(lv_event_t*) {   // Pause / Resume, or "Plate cleared" when 
   else cmd_pause_resume(detSlot);
 }
 static void stopCb(lv_event_t*) { if (detSlot >= 0) cmd_stop(detSlot); }
+static void queueCb(lv_event_t*) {
+  if (detSlot < 0) return;
+  camClose();   // covered by the queue
+  queue_open(detSlot);
+}
 static void lightCb(lv_event_t*) { if (detSlot >= 0) cmd_light(detSlot); }
 static void speedCb(lv_event_t* e) {
   if (detSlot >= 0) cmd_speed(detSlot, (int)(intptr_t)lv_event_get_user_data(e));
@@ -443,19 +450,35 @@ void detail_open(uint8_t s) {
   }
 
   l = ui_label(rp, F12, C_DIM, "FANS");
-  lv_obj_set_pos(l, 18, 228);
+  lv_obj_set_pos(l, 18, 224);
   static const char* const fans[3] = { "Part cooling", "Auxiliary", "Chamber" };
   for (int i = 0; i < 3; i++) {
     lv_obj_t* fi = ui_label(rp, I20, C_DIM, ICO_FAN);
-    lv_obj_set_pos(fi, 18, 252 + i * 30);
+    lv_obj_set_pos(fi, 18, 246 + i * 26);
     lv_obj_t* fl = ui_label(rp, F14, C_TEXT, fans[i]);
-    lv_obj_set_pos(fl, 46, 253 + i * 30);
+    lv_obj_set_pos(fl, 46, 247 + i * 26);
     fanV[i] = ui_label(rp, S14, C_TEXT, "");
-    lv_obj_align(fanV[i], LV_ALIGN_TOP_RIGHT, -18, 253 + i * 30);
+    lv_obj_align(fanV[i], LV_ALIGN_TOP_RIGHT, -18, 247 + i * 26);
   }
 
+  // Bambuddy's queue: the next print; tap -> the whole queue
+  qBtn = flatButton(rp, 18, 326, rw - 36, 42);
+  lv_obj_set_style_bg_color(qBtn, C_PANEL2, 0);
+  lv_obj_set_style_bg_opa(qBtn, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(qBtn, C_PRESSED, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(qBtn, queueCb, LV_EVENT_CLICKED, nullptr);
+  l = ui_label(qBtn, I24, C_DIM, ICO_QUEUE);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 10, 0);
+  qNext = ui_label(qBtn, S14, C_TEXT, "");
+  lv_obj_set_size(qNext, rw - 36 - 44 - 70, lv_font_get_line_height(S14));   // one line, "..."
+  lv_label_set_long_mode(qNext, LV_LABEL_LONG_DOT);
+  lv_obj_align(qNext, LV_ALIGN_LEFT_MID, 44, 0);
+  qMore = ui_label(qBtn, S14, C_DIM, "");
+  l = ui_label(qBtn, I24, C_DIM, ICO_CHEVRON);
+  lv_obj_align(l, LV_ALIGN_RIGHT_MID, -6, 0);
+
   rMsg = ui_label(rp, F12, C_DIM, "");
-  lv_obj_set_pos(rMsg, 18, 350);
+  lv_obj_set_x(rMsg, 18);
   lv_obj_set_width(rMsg, rw - 36);
   lv_label_set_long_mode(rMsg, LV_LABEL_LONG_WRAP);
 
@@ -464,6 +487,7 @@ void detail_open(uint8_t s) {
 }
 
 void detail_close() {
+  queue_close();
   if (!det) return;
   camClose();
   lv_obj_delete(det);
@@ -613,8 +637,22 @@ void detail_update(uint8_t s) {
     if (on && fv[i] >= 0) snprintf(b, sizeof(b), "%d%%", fv[i]);
     else strcpy(b, "\xE2\x80\x94");
     ui_set_text(fanV[i], b);
-    lv_obj_align(fanV[i], LV_ALIGN_TOP_RIGHT, -18, 253 + i * 30);
+    lv_obj_align(fanV[i], LV_ALIGN_TOP_RIGHT, -18, 247 + i * 26);
   }
+
+  bool queue = st.queued >= 0;
+  if (queue) {
+    if (st.queued) snprintf(b, sizeof(b), "Next: %s", st.next);
+    else strcpy(b, "Queue is empty");
+    ui_set_text(qNext, b);
+    lv_obj_set_style_text_color(qNext, st.queued ? C_TEXT : C_DIM, 0);
+    b[0] = 0;
+    if (st.queued > 1) snprintf(b, sizeof(b), "+%d", st.queued - 1);
+    ui_set_text(qMore, b);
+    lv_obj_align(qMore, LV_ALIGN_RIGHT_MID, -36, 0);
+    lv_obj_remove_flag(qBtn, LV_OBJ_FLAG_HIDDEN);
+  } else lv_obj_add_flag(qBtn, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_y(rMsg, queue ? 374 : 350);
 
   // printer messages (HMS codes) - plain text needs Bambu's online database
   b[0] = 0;
@@ -658,6 +696,7 @@ static void menuItemCb(lv_event_t* e) {
     case 3: cmd_light(s); break;
     case 4: setup_printer_form(s, nullptr); break;
     case 5: cmd_plate_clear(s); break;
+    case 6: queue_open(s); break;
   }
 }
 
@@ -676,16 +715,19 @@ void printer_menu(uint8_t s, lv_obj_t* anchor) {
   bool canPause = on && jobActive(j);
   struct Item { const char* text; int action; bool enabled; lv_color_t col; };
   bool plate = ui_plate(s) && g_snap[s].plate == PLATE_WAITING;   // Bambuddy
+  char queue[40];
+  snprintf(queue, sizeof(queue), ICO_QUEUE "  Queue (%d)", g_snap[s].queued);
   const Item items[] = {
     { ICO_CHECK "  Plate cleared", 5, plate, C_GREEN },
     { ICO_INFO "  Details", 0, true, C_TEXT },
+    { queue, 6, g_snap[s].queued >= 0, C_TEXT },
     { j == ST_PAUSE ? ICO_PLAY "  Resume" : ICO_PAUSE "  Pause", 1, canPause, C_TEXT },
     { ICO_STOP "  Stop print", 2, canPause, C_ORANGE },
     { g_snap[s].light == 1 ? ICO_LIGHT "  Light off" : ICO_LIGHT_OFF "  Light on", 3, on, C_TEXT },
     { ICO_EDIT "  Edit printer", 4, true, C_TEXT },
   };
   for (const Item& it : items) {
-    if (it.action == 5 && !plate) continue;
+    if (it.action >= 5 && !it.enabled) continue;   // Bambuddy
     lv_obj_t* b = lv_button_create(m);
     lv_obj_remove_style_all(b);
     lv_obj_set_size(b, lv_pct(100), 44);

@@ -548,7 +548,7 @@ void setup_printer_form(int slot, const Discovered* d) {
 }
 
 // =====================================================================
-//  Bambuddy server (plate-clear button, camera)
+//  Bambuddy server (plate-clear button, queue, camera)
 // =====================================================================
 static lv_obj_t *bbOv = nullptr, *bbAddr, *bbKey, *bbMsg;
 
@@ -589,7 +589,7 @@ void setup_bambuddy_open() {
   bbKey = field(b, 24 + aw + 16, 6, kw, "API KEY", g_set.bbKey, "bb_... (empty if Bambuddy has no login)");
   lv_textarea_set_max_length(bbKey, sizeof(g_set.bbKey) - 1);
   bbMsg = ui_label(b, F12, C_DIM,
-                   "Live camera of X1, H2 and P2S, and a \"Plate cleared\" button on the card after a print.\n"
+                   "Live camera of X1, H2 and P2S, the print queue, and a \"Plate cleared\" button after a print.\n"
                    "API key: Bambuddy > Settings > API Keys, with \"Read Status\" and \"Control Printer\" (for the button).\n"
                    "For the button also switch on \"Require plate-clear confirmation\" in Bambuddy's settings.");
   lv_obj_set_pos(bbMsg, 24, 78);

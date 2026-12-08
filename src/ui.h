@@ -143,6 +143,11 @@ void cmd_light(uint8_t slot);
 void cmd_speed(uint8_t slot, int level);
 void cmd_plate_clear(uint8_t slot);   // tell Bambuddy that the plate is empty (asks first)
 
+// ---- queue of one printer (ui_queue.cpp) ----
+void queue_open(uint8_t slot);        // over the cards or the detail page
+void queue_close();
+void queue_update(uint8_t slot);
+
 // ---- pages (ui_pages.cpp) ----
 void page_filament_build(lv_obj_t* parent);
 void ui_show_filament(uint8_t slot);   // open the Filament tab with this printer selected

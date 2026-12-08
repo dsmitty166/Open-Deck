@@ -18,6 +18,8 @@ void fonts_init();
 #define ICO_BAR_CHART    "\xEE\x89\x8B"   // insert_chart (statistics)
 #define ICO_FULLSCREEN   "\xEE\x97\x90"   // fullscreen
 #define ICO_FULL_EXIT    "\xEE\x97\x91"   // fullscreen_exit
+#define ICO_QUEUE        "\xEE\x81\x9F"   // playlist_play (Bambuddy's queue)
+#define ICO_CHEVRON      "\xEE\x97\x8C"   // chevron_right
 
 // Material Icons code points (UTF-8 via \u escapes)
 #define ICO_ADD          ""
