@@ -16,6 +16,11 @@ static const DemoPrinter P[8] = {
 };
 enum Phase { PH_RUNNING, PH_PREPARE, PH_PAUSE, PH_FINISH, PH_FAILED, PH_IDLE, PH_OFFLINE, PH_AUTH, PH_COUNT };
 static uint8_t step = 0;
+static const QueueItem QUEUE[] = {   // Bambuddy
+  { "Cable clips (x12)", "PLA",       "",        "", { 0x1E88E5 },           0, 78,  34, 1, 0, false },
+  { "Desk organizer",    "PLA, PETG", "",        "", { 0xF2F2F2, 0xFF8F00 }, 0, 312, 148, 2, 2, false },
+  { "Spool holder",      "PETG",      "Any P1S", "", { 0x212121 },           0, 225, 96, 1, 0, true },
+};
 
 void demo_setup() {
   // fixed date/time so finish times are shown
@@ -64,6 +69,10 @@ static void fill(PrinterState& s, uint8_t i, Phase ph) {
   s.ams[0] = { 0, 18, false, 26 };
   s.amsCount = 1;
   s.trayNow = 0;
+  if (i & 1) {   // every second one with Bambuddy
+    s.queued = sizeof(QUEUE) / sizeof(QUEUE[0]);
+    strlcpy(s.next, QUEUE[0].name, sizeof(s.next));
+  }
   time_t now = time(nullptr);
   switch (ph) {
     case PH_RUNNING: s.state = ST_RUNNING; s.percent = 42; s.remainingMin = 138; break;
@@ -71,13 +80,21 @@ static void fill(PrinterState& s, uint8_t i, Phase ph) {
     case PH_PAUSE:   s.state = ST_PAUSE; s.percent = 67; s.remainingMin = 45; break;
     case PH_FINISH:  s.state = ST_FINISH; s.percent = 100; s.remainingMin = 0; s.finishedAt = now - 27 * 60;
                      s.nozzle = 41; s.bed = 38; s.nozzleTarget = 0; s.bedTarget = 0;
-                     if (i & 1) s.plate = PLATE_WAITING;   // every second one with Bambuddy
+                     if (i & 1) s.plate = PLATE_WAITING;
                      break;
     case PH_FAILED:  s.state = ST_FAILED; s.percent = 35; s.finishedAt = now - 60; s.hmsCount = 1;
                      s.hms[0][0] = 0x03000100; s.hms[0][1] = 0x00010007; break;
     case PH_IDLE:    s.state = ST_IDLE; s.nozzle = 28; s.bed = 25; s.nozzleTarget = 0; s.bedTarget = 0; break;
     default:         s.state = ST_UNKNOWN; break;
   }
+}
+
+int demo_queue(uint8_t slot, QueueItem* out, int& total) {
+  total = -1;
+  if (!(slot & 1)) return 0;
+  total = sizeof(QUEUE) / sizeof(QUEUE[0]);
+  memcpy(out, QUEUE, sizeof(QUEUE));
+  return total;
 }
 
 // every few seconds each printer moves on to the next state

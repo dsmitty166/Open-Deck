@@ -7,6 +7,8 @@
 //   wrong access code    : lock symbol, "Edit printer" button
 //   idle / offline       : drawing of the printer / WiFi symbol, temperatures
 //   plate not cleared    : (Bambuddy, not while printing) blinking "Plate cleared" button
+//   queue                : (Bambuddy) number of waiting prints next to the state, tap: the queue;
+//                          the name of the next one below the ring while nothing is printing
 // Finished / failed stay until dismissed; the printer then counts as idle.
 // Drag: press and hold the 6 dots at the top of a card. New printers: Settings.
 #include "ui.h"
@@ -31,6 +33,7 @@ struct Card {
   lv_obj_t *ring, *ringBox, *img, *art, *pct, *sym, *symTxt, *symSub;
   lv_obj_t *remV, *remL, *eta;
   lv_obj_t *act, *actLbl;
+  lv_obj_t *queue, *queueLbl, *queueIco, *next;
   lv_obj_t *finImg, *finBadge, *finTitle, *finTime;
   lv_obj_t *temps, *noz, *bed, *amsDot, *amsV;
   lv_obj_t *nozIco, *bedIco, *nozCap, *bedCap, *amsCap;   // resin printers: other icons and captions
@@ -152,6 +155,7 @@ static void cardClick(lv_event_t* e) {
   detail_open((uint8_t)(intptr_t)lv_event_get_user_data(e));
 }
 static void amsClick(lv_event_t* e) { ui_show_filament((uint8_t)(intptr_t)lv_event_get_user_data(e)); }
+static void queueClick(lv_event_t* e) { queue_open((uint8_t)(intptr_t)lv_event_get_user_data(e)); }
 static void moreClick(lv_event_t* e) {
   printer_menu((uint8_t)(intptr_t)lv_event_get_user_data(e), (lv_obj_t*)lv_event_get_target(e));
 }
@@ -287,6 +291,19 @@ static void buildCard(uint8_t s, int pos) {
   lv_obj_set_size(c.more, 36, 40);
   lv_obj_add_event_cb(c.more, moreClick, LV_EVENT_CLICKED, u);
 
+  // Bambuddy's queue: number of waiting prints, right of the state (its touch area is larger)
+  c.queue = lv_button_create(k);
+  lv_obj_remove_style_all(c.queue);
+  lv_obj_set_pos(c.queue, CARD_W - 70, 52);
+  lv_obj_set_size(c.queue, 64, 32);
+  lv_obj_set_style_radius(c.queue, 8, 0);
+  lv_obj_set_style_bg_color(c.queue, C_PRESSED, 0);
+  lv_obj_set_style_bg_opa(c.queue, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_remove_flag(c.queue, LV_OBJ_FLAG_EVENT_BUBBLE);
+  lv_obj_add_event_cb(c.queue, queueClick, LV_EVENT_CLICKED, u);
+  c.queueLbl = ui_label(c.queue, S14, C_TEXT, "");
+  c.queueIco = ui_label(c.queue, I20, C_TEXT, ICO_QUEUE);
+
   // ring: drawn by renderRing() as an image (elliptical so it looks round on the panel)
   c.ring = lv_image_create(k);
   lv_obj_set_size(c.ring, TW(RING), RING);
@@ -326,6 +343,10 @@ static void buildCard(uint8_t s, int pos) {
   lv_obj_add_event_cb(c.act, actClick, LV_EVENT_CLICKED, u);
   c.actLbl = ui_label(c.act, S16, C_TEXT, "");
   lv_obj_center(c.actLbl);
+  c.next = ui_label(k, F12, C_DIM, "");
+  lv_obj_set_size(c.next, CARD_W - 28, lv_font_get_line_height(F12));   // one line, "..."
+  lv_label_set_long_mode(c.next, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(c.next, LV_TEXT_ALIGN_CENTER, 0);
 
   // finished view (no ring)
   c.finImg = lv_image_create(k);
@@ -460,6 +481,23 @@ void cards_update(uint8_t s) {
   if (act) {
     ui_set_text(c.actLbl, act);
     lv_obj_align(c.act, LV_ALIGN_TOP_MID, 0, fin ? CARD_H - 54 : BELOW_Y + 8);
+  }
+
+  // Bambuddy's queue
+  show(c.queue, st.queued > 0);
+  if (st.queued > 0) {
+    snprintf(b, sizeof(b), "%d", st.queued);
+    ui_set_text(c.queueLbl, b);
+    lv_obj_align(c.queueLbl, LV_ALIGN_RIGHT_MID, -10, 0);
+    lv_obj_align_to(c.queueIco, c.queueLbl, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+  }
+  bool next = st.queued > 0 && !job && !fin && j != ST_PAUSE && !auth;
+  show(c.next, next);
+  if (next) {
+    char t[96];
+    snprintf(t, sizeof(t), "Next: %s", st.next);
+    ui_set_text(c.next, t);
+    lv_obj_align(c.next, LV_ALIGN_TOP_MID, 0, act ? BELOW_Y + 53 : BELOW_Y + 22);
   }
 
   // time left below the ring (printing / preparing only)

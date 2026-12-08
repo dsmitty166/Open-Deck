@@ -52,6 +52,7 @@ Hardware: **Waveshare ESP32-S3-Touch-LCD-7** (800×480 touch, ESP32-S3, 16 MB fl
 - Up to **8 printers** as cards, 4 per row, scroll for more. Hold the 6 dots on a card and drag it to change the order.
 - The **card edge color** shows the state: green printing / preparing, yellow paused, red failed, blue finished, white idle, orange wrong access code, no edge offline.
 - **Progress ring** with the **preview image** of the model (in color), time left and finish time.
+- The **print queue** of each printer, with [Bambuddy](#bambuddy-print-queue): number of waiting prints and the name of the next one.
 - Buttons right on the card: **Resume**, **Dismiss** (finished / failed), **Edit printer** (wrong access code), **Plate cleared** (with [Bambuddy](#bambuddy-plate-clear-button)).
 - A **drawing of the printer** when it is idle, one per model (Bambu Lab, Creality, Prusa, Snapmaker U1, generic Klipper, Elegoo Centauri / Neptune / Saturn / Mars, Anycubic Kobra / Kobra S1 / Photon) or a fun one (Open Deck logo, smiley). Chosen automatically from the model, or by hand.
 
@@ -189,6 +190,16 @@ The printers are matched by their serial number; there is nothing else to set up
 - If Bambuddy cannot be reached, the plate is *not* confirmed and the display says so. If it stays away, the button disappears until it is back.
 - Plain `http` in the local network only, no `https`.
 
+## Bambuddy: print queue
+
+With the same setup (an API key with **Read Status** is enough, and no plate-clear confirmation is needed) Open Deck shows what Bambuddy prints next on each Bambu Lab printer:
+
+- **Card:** the number of waiting prints next to the state; tap it for the queue. While nothing is printing, also the name of the next print.
+- **Detail page:** the next print; tap it for the queue. Also in the card's menu.
+- **Queue:** the running print and the waiting ones in the order in which Bambuddy starts them, with filament, print time and weight, up to 10 per printer. **Next** marks the one that starts by itself next; Bambuddy passes over prints with **Manual start** and those planned for later. Yellow: Bambuddy's reason why a print does not start. "Any P1S": a print for any printer of this model, so another one may take it.
+
+The queue is updated every 20 seconds and when a print starts or ends. Prints are added, moved and removed in Bambuddy.
+
 ## Updates over WiFi
 
 After the first install the display appears in the network as `open-deck`: `pio run -t upload --upload-port open-deck.local`. To protect updates, set `OTA_PASSWORD` in `src/config.h` before building.
@@ -229,7 +240,7 @@ The file holds no personal data: WiFi and printers are entered on the touchscree
 | `src/moonraker.cpp` | Klipper / Snapmaker U1 driver (Moonraker HTTP API) |
 | `src/elegoo.cpp` | Elegoo driver (SDCP V3 over WebSocket; Neptune 4 goes to the Moonraker driver) |
 | `src/anycubic.cpp` | Anycubic driver (Kobra LAN mode: HTTP login + MQTT over TLS; Photon: TCP 6000) |
-| `src/bambuddy.cpp` | Bambuddy server (HTTP API): connection, plate-clear button |
+| `src/bambuddy.cpp` | Bambuddy server (HTTP API): connection, plate-clear button, queue |
 | `src/discover.cpp` | network search for Creality / Prusa / Klipper / Elegoo / Anycubic |
 | `src/thumb.cpp` | preview images (Bambu FTPS + 3MF, Creality G-code, PrusaLink, Moonraker), SD cache |
 | `src/camera.cpp`, `src/jpeg.cpp` | live camera view (JPEG / MJPEG cameras, Bambuddy); JPEG decoder |
@@ -251,7 +262,7 @@ python tools/screenshot.py COM8 detail.png "detail 0"
 ```
 
 Commands that can run before the picture is taken, or in any serial monitor:
-- `tab 0`–`tab 3`, `detail N`, `filament N`, `edit N`, `add`, `name`, `saver`, `close`, `scroll Y`
+- `tab 0`–`tab 3`, `detail N`, `filament N`, `queue N`, `edit N`, `add`, `name`, `saver`, `close`, `scroll Y`
 - `tap X Y` (simulated touch), `mem` (memory and stack)
 - test mode: `demo 1|0`, `docs 1` (plain top bar), `hold N` (fixed sample states)
 - `theme N`, `set bright|nmode|nfrom|nto|sbg|bbaddr|bbkey|bbask …`, `backup`

@@ -384,6 +384,7 @@ void ui_tick() {
     filamentDirty = true;
     if (curTab == TAB_PRINTERS) cards_update(i);
     detail_update(i);
+    queue_update(i);
   }
   if (curTab == TAB_FILAMENT && filamentDirty && millis() - lastFilamentRefresh > 5000) {
     lastFilamentRefresh = millis();

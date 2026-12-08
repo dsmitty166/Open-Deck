@@ -66,7 +66,10 @@ struct PrinterState {
   float    uvLed = NAN, vat = NAN;   // resin: UV LED and vat (resin tank) temperature
   uint32_t startTime = 0;         // epoch of the job start (from the printer)
   time_t   finishedAt = 0;
-  PlateState plate = PLATE_OK;    // set by the Bambuddy task, not by the printer's driver
+  // set by the Bambuddy task, not by the printer's driver
+  PlateState plate = PLATE_OK;
+  int16_t  queued = -1;           // prints waiting for this printer in Bambuddy's queue, -1: not known
+  char     next[80] = "";         // ... the name of the next one
   uint32_t version = 0;           // increases on every change
 };
 
@@ -212,7 +215,24 @@ inline bool uses_moonraker(uint8_t brand, const char* modelCode) {
   return brand == BRAND_SNAPMAKER || (brand == BRAND_ELEGOO && elegoo_is_klipper(modelCode));
 }
 
-// ---- bambuddy.cpp: plate-clear button for a Bambuddy server (own task) ----
+// ---- bambuddy.cpp: plate-clear button and print queue of a Bambuddy server (own task) ----
+#define QUEUE_MAX 10              // waiting prints kept per printer (more are only counted)
+struct QueueItem {
+  char     name[80];
+  char     type[24];              // filament, "PLA" or "PLA, PETG"
+  char     any[40];               // "Any P1S": another printer may take it. "" = only this one
+  char     why[80];               // why it does not start, in Bambuddy's words
+  uint32_t colors[4];             // filament colors, 0x00RRGGBB
+  uint32_t at;                    // not before this time, 0 = as soon as possible
+  int32_t  minutes;               // print time, -1 = unknown
+  uint16_t grams;                 // filament, 0 = unknown
+  uint8_t  colorCount;
+  uint8_t  plate;                 // plate of a file with several, 0 = not given
+  bool     manual;                // only starts by hand in Bambuddy
+};
+int  bambuddy_queue(uint8_t slot, QueueItem* out, int& total);   // in order, returns how many (<= QUEUE_MAX); total: g_state.queued
+void bambuddy_queue_ask(uint8_t slot);                    // read it again now
+int  queue_next(const QueueItem* q, int n);               // the one that starts by itself next, -1 = none
 void bambuddy_start();
 void bambuddy_apply();                                    // g_set.bbAddr / bbKey changed
 bool bambuddy_parse(const char* in, char* host, size_t n, uint16_t& port);   // false: no usable address
@@ -258,6 +278,7 @@ void thumb_forget(uint8_t slot);
 extern bool g_demo;                 // test mode active: sample printers, no WiFi, nothing saved
 void demo_setup();
 void demo_tick();
+int  demo_queue(uint8_t slot, QueueItem* out, int& total);   // see bambuddy_queue
 void demo_hold(int step);           // stop cycling and show this step (-1: cycle again)
 bool demo_held();
 void storage_set_demo(bool on);     // takes effect after a restart

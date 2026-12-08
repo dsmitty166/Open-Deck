@@ -7,6 +7,7 @@
 //   detail N      open the detail page of printer slot N   (close: back to the grid)
 //   close         close the detail page / screensaver
 //   filament N    filament page of printer slot N
+//   queue N       Bambuddy's queue of printer slot N
 //   saver         show the screensaver
 //   add / name    open the add-printer sheet / the dashboard name sheet
 //   edit N        open the printer form of slot N
@@ -154,6 +155,7 @@ static void runCommand(char* cmd) {
   if (!strcmp(cmd, "tab") && n >= 0 && n <= TAB_SETTINGS) { detail_close(); ui_show_tab((Tab)n); }
   else if (!strcmp(cmd, "detail") && slotOk) detail_open(n);
   else if (!strcmp(cmd, "filament") && slotOk) { detail_close(); ui_show_filament(n); }
+  else if (!strcmp(cmd, "queue") && slotOk) queue_open(n);
   else if (!strcmp(cmd, "close")) {   // detail page, screensaver and any open sheet or dialog
     detail_close();
     if (saver_active()) saver_hide();

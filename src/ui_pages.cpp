@@ -663,7 +663,7 @@ void page_settings_build(lv_obj_t* parent) {
   lv_obj_align(hint, LV_ALIGN_RIGHT_MID, 0, 0);
 
   // ---- Bambuddy ----
-  s = section(list, ICO_CHECK_CIRCLE, "Bambuddy: plate-clear button, camera");
+  s = section(list, ICO_CHECK_CIRCLE, "Bambuddy: plate-clear button, queue, camera");
   r = row(s, 40);
   bbLbl = ui_label(r, F14, C_DIM, "");
   lv_obj_set_width(bbLbl, 600);
