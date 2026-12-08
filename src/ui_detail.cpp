@@ -21,7 +21,9 @@ static lv_obj_t *camBox = nullptr, *camImg = nullptr, *camMsgLbl = nullptr, *cam
 static lv_timer_t* camTimer = nullptr;
 static lv_image_dsc_t camDsc;
 static CamState camShown;
+static uint32_t camAt;       // millis() of the newest picture
 static bool camFull = false;
+#define CAM_STALE_MS 5000    // no new picture for so long: not "LIVE" any more
 
 static void camClose() {
   if (!camBox) return;
@@ -62,6 +64,7 @@ static void camPoll(lv_timer_t*) {
   char msg[64];
   CamState st = camera_poll(px, w, h, msg, sizeof(msg));
   if (px) {
+    camAt = millis();
     void* old = (void*)camDsc.data;
     camDsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     camDsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -79,6 +82,7 @@ static void camPoll(lv_timer_t*) {
     camFit();
     free(old);
   }
+  if (st == CAM_LIVE && millis() - camAt > CAM_STALE_MS) st = CAM_LOST;   // stalled: the task will connect again
   if (st == camShown) return;
   camShown = st;
   if (st == CAM_LIVE || st == CAM_LOST) {

@@ -207,6 +207,7 @@ After the first install the display appears in the network as `open-deck`: `pio 
 ## Troubleshooting
 
 - **Serial log:** connect USB and open a serial monitor at 115200 baud (`pio device monitor`). Every start prints why the display started (power on, crash, watchdog …) and the stored printers.
+- **Picture or screen freezes:** Settings → Firmware shows the free fast memory and the lowest value since the start; WiFi stops working when it runs out. If the interface itself hangs, the display restarts after 30 seconds ("Last start: task watchdog").
 - **Printer offline:** check the IP address (it can change with DHCP; Bambu Lab printers are followed automatically), and that printer and display are in the same network.
 - **"Wrong code":** Bambu access code or PrusaLink password is wrong (Klipper: Moonraker wants a login, enter an API key); tap **Edit printer** on the card.
 - **"LAN mode off"** (Anycubic Kobra): switch on LAN mode on the printer (Settings → Network); the display connects again by itself within half a minute.

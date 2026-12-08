@@ -22,7 +22,7 @@
 
 #define JPG_MAX      (2 * 1024 * 1024)
 #define IDLE_MS      10000    // no data for this long: connection lost
-#define BAMBUDDY_MS  20000    // the same for Bambuddy: starting the video conversion takes a moment
+#define BAMBUDDY_MS  20000    // the same for Bambuddy before the first picture: starting the video takes a moment
 #define SNAP_MS      700      // snapshot cameras: one picture every ... ms
 #define RETRY_MS     2000     // connection lost: next attempt
 #define MAX_RETRIES  15
@@ -115,6 +115,7 @@ static bool showFrame(const uint8_t* jpg, size_t len) {
   }
   uint32_t t1 = millis();
   job.bad = 0;
+  job.idleMs = IDLE_MS;
   LOCK();
   bool ok = alive();
   if (ok) {

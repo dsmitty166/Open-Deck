@@ -18,7 +18,24 @@
 #define FAST_JPEG 0
 #endif
 
-#define PSRAM_SPARE  (256 * 1024)   // stays free for the printer connections and previews
+#define PSRAM_SPARE    (256 * 1024)   // stays free for the printer connections and previews
+
+// Internal RAM is scarce, and WiFi and the encrypted printer connections cannot work without it:
+// every packet that is sent needs a piece. The decoders are a little faster with their working
+// memory there (10 KB), but may only take what is not needed elsewhere - otherwise PSRAM.
+#define INTERNAL_SPARE (24 * 1024)
+
+static void* workMem(size_t n, size_t align) {   // zeroed
+  void* p = nullptr;
+  if (heap_caps_get_free_size(MALLOC_CAP_DMA) > n + INTERNAL_SPARE)
+    p = heap_caps_aligned_calloc(align, 1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_aligned_calloc(align, 1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+// ESP_NEW_JPEG itself takes internal RAM down to the last byte: these replace two of its
+// functions (platformio.ini: --wrap)
+extern "C" void* __wrap_jpeg_calloc_inner(size_t n) { return workMem(n, 16); }
+extern "C" void* __wrap_jpeg_calloc_align_inner(size_t n, int align) { return workMem(n, align); }
 
 struct Dec {
   JpegPicture& p;
@@ -178,7 +195,7 @@ static int jpgOut(JDEC* jd, void* bmp, JRECT* r) {
 static bool decodeSlow(Dec& d) {
   JpegPicture& p = d.p;
   const size_t POOL = 8192;
-  void* pool = heap_caps_malloc(POOL, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  void* pool = workMem(POOL, 16);
   JDEC jd;
   JRESULT rc = pool ? jd_prepare(&jd, jpgIn, pool, POOL, &d) : JDR_MEM1;
   if (rc == JDR_OK) rc = newPicture(d, jd.width, jd.height) ? jd_decomp(&jd, jpgOut, 0) : JDR_MEM1;
@@ -194,7 +211,7 @@ static bool decodeSlow(Dec& d) {
 bool jpeg_decode(JpegPicture& p) {
   p.px = nullptr;
   p.msg[0] = 0;
-  Dec* d = (Dec*)heap_caps_malloc(sizeof(Dec), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  Dec* d = (Dec*)workMem(sizeof(Dec), 16);
   if (!d) { strlcpy(p.msg, "Out of memory", sizeof(p.msg)); return false; }
   new (d) Dec{ p };
   d->rested = millis();

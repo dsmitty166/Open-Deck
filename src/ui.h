@@ -170,6 +170,7 @@ bool saver_screen_off();             // showing as "screen off" (backlight off u
 void saver_preview();                // show now; stays until touched (ignores running prints)
 
 bool ui_night_now();                 // night mode time window active
+const char* ui_start_reason();       // why the display started last time: "power on", "task watchdog" ...
 
 // ---- serial commands (serial_cmd.cpp) ----
 void serial_cmd_poll();

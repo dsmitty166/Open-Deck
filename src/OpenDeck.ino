@@ -14,6 +14,7 @@
 #include <FFat.h>
 #include <esp_heap_caps.h>
 #include <esp_core_dump.h>
+#include <esp_task_wdt.h>
 #include "ui.h"
 
 #include <mbedtls/platform.h>
@@ -32,13 +33,18 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 // Why the last start happened. After a crash the ESP32 keeps a core dump in flash; its
 // summary (task, program counter, backtrace) is printed here for bug reports.
 // Decode addresses: xtensa-esp32s3-elf-addr2line -pfiaC -e firmware.elf <addresses>
-static void reportLastCrash() {
+const char* ui_start_reason() {
   static const char* const R[] = { "unknown", "power on", "external pin", "software restart", "crash (panic)",
                                    "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep",
                                    "brownout (power supply too weak)", "SDIO", "USB", "JTAG", "eFuse",
                                    "power glitch", "CPU lockup" };
   esp_reset_reason_t r = esp_reset_reason();
-  Serial.printf("Last reset: %s\n", (unsigned)r < sizeof(R) / sizeof(R[0]) ? R[r] : "?");
+  return (unsigned)r < sizeof(R) / sizeof(R[0]) ? R[r] : "?";
+}
+
+static void reportLastCrash() {
+  esp_reset_reason_t r = esp_reset_reason();
+  Serial.printf("Last reset: %s\n", ui_start_reason());
   if (r != ESP_RST_PANIC && r != ESP_RST_INT_WDT && r != ESP_RST_TASK_WDT && r != ESP_RST_WDT) return;
   esp_core_dump_summary_t* s = (esp_core_dump_summary_t*)malloc(sizeof(esp_core_dump_summary_t));
   if (s && esp_core_dump_get_summary(s) == ESP_OK) {
@@ -54,6 +60,18 @@ static void reportLastCrash() {
 // overflowed while sheets with lists or keyboards were opened -> restart.
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
+// ESP-IDF's task watchdog only looks at core 0. The interface runs on core 1: if it hung, the
+// screen would stay frozen until somebody pulls the plug. Now the display restarts by itself.
+// (Off during updates over WiFi and screenshots, which keep the interface busy for long.)
+#define UI_HANG_MS 30000
+static void watchUi() {
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = UI_HANG_MS;
+  cfg.idle_core_mask = 1 << 0;   // core 0 as before
+  cfg.trigger_panic = true;
+  if (esp_task_wdt_reconfigure(&cfg) == ESP_OK) enableLoopWDT();
+}
+
 static lv_obj_t* otaBox = nullptr;
 static lv_obj_t* otaLbl = nullptr;
 
@@ -61,6 +79,7 @@ static void otaSetup() {
   ArduinoOTA.setHostname(OTA_HOSTNAME);
   if (OTA_PASSWORD[0]) ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.onStart([]() {
+    disableLoopWDT();
     otaBox = ui_box(lv_layer_sys(), 0, 0, SCREEN_W, SCREEN_H);
     lv_obj_set_style_bg_color(otaBox, C_BG, 0);
     lv_obj_set_style_bg_opa(otaBox, LV_OPA_COVER, 0);
@@ -78,6 +97,7 @@ static void otaSetup() {
     }
   });
   ArduinoOTA.onError([](ota_error_t) {
+    enableLoopWDT();
     if (otaBox) lv_obj_delete(otaBox);
     otaBox = nullptr;
     otaLbl = nullptr;
@@ -154,7 +174,8 @@ void setup() {
 
 void loop() {
   static uint32_t lastTick = 0;
-  static bool otaUp = false;
+  static bool otaUp = false, watched = false;
+  if (!watched) { watched = true; watchUi(); }
   lv_timer_handler();
   serial_cmd_poll();   // screenshots / navigation over USB (tools/screenshot.py)
   if (millis() - lastTick >= 200) {
@@ -170,6 +191,9 @@ void loop() {
     board_sync_info(b, mn, mx);
     Serial.printf("[display] sync base %ld, range %ld..%ld cycles, corrections %lu, UI stack free %u\n", (long)b,
                   (long)mn, (long)mx, (unsigned long)board_resync_count(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    Serial.printf("[memory] internal %u free (lowest %u, largest block %u), PSRAM %u free\n", heap_caps_get_free_size(MALLOC_CAP_DMA),
+                  heap_caps_get_minimum_free_size(MALLOC_CAP_DMA), heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+                  heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   }
   if (WiFi.status() == WL_CONNECTED) {
     if (!otaUp) { otaSetup(); otaUp = true; }

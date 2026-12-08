@@ -151,7 +151,7 @@ static void runCommand(char* cmd) {
   int n = -1;
   if (arg) { *arg++ = 0; n = atoi(arg); }
   bool slotOk = n >= 0 && n < MAX_PRINTERS && g_snapUsed[n];
-  if (!strcmp(cmd, "shot")) { sendShot(n); return; }
+  if (!strcmp(cmd, "shot")) { disableLoopWDT(); sendShot(n); enableLoopWDT(); return; }   // takes longer than UI_HANG_MS
   if (!strcmp(cmd, "tab") && n >= 0 && n <= TAB_SETTINGS) { detail_close(); ui_show_tab((Tab)n); }
   else if (!strcmp(cmd, "detail") && slotOk) detail_open(n);
   else if (!strcmp(cmd, "filament") && slotOk) { detail_close(); ui_show_filament(n); }

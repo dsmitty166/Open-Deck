@@ -2,6 +2,7 @@
 #include "ui.h"
 #include <WiFi.h>
 #include <FFat.h>
+#include <esp_heap_caps.h>
 
 // =====================================================================
 //  Filament: one printer at a time (selector row on top), 4 slots per row
@@ -843,9 +844,12 @@ void page_settings_build(lv_obj_t* parent) {
 
   // ---- Firmware ----
   s = section(list, ICO_UPDATE, "Firmware");
-  r = row(s, 60);
-  snprintf(b, sizeof(b), "Version " FW_VERSION "\nUpdate over WiFi: Arduino IDE > Tools > Port > \"" OTA_HOSTNAME "\"");
-  l = ui_label(r, F14, C_DIM, b);
+  r = row(s, 72);
+  char fw[200];
+  snprintf(fw, sizeof(fw), "Version " FW_VERSION "\nUpdate over WiFi: Arduino IDE > Tools > Port > \"" OTA_HOSTNAME "\"\n"
+           "Fast memory: %u KB free, lowest %u KB   \xC2\xB7   Last start: %s", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DMA) / 1024),
+           (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_DMA) / 1024), ui_start_reason());
+  l = ui_label(r, F14, C_DIM, fw);
   lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
   btn = ui_button(r, ICO_RESTART " Restart", C_TEXT, false);
   lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);

@@ -185,7 +185,9 @@ void board_fake_touch(int x, int y, uint32_t ms) {
 //   broken frame every few seconds. So bounce buffers stay on, but their refill interrupt
 //   runs on core 0 (the panel is created there), away from the UI on core 1.
 #define USE_BOUNCE   1
-#define DRAW_LINES   16     // LVGL draw buffers (2 x 25 KB internal RAM)
+// LVGL draw buffer (25 KB internal RAM). Only one: flushCb copies the strip before it returns, so
+// LVGL would never draw into a second one meanwhile - and internal RAM is what WiFi runs short of.
+#define DRAW_LINES   16
 // bounce buffers 2 x 16 KB internal RAM: 7: 10 lines of 800, 7B: 8 lines of 1024 (600 / 8 = 75 blocks)
 static int      bounceLines = 10;
 // 7: 14 MHz = 34 frames/s, less PSRAM load than 16 MHz. 7B: Waveshare's value (about 33 frames/s)
@@ -353,8 +355,8 @@ static void refrStartCb(lv_event_t*) { tRefrStart = micros(); }
 
 // ---------------------------------------------------------------------
 //  Drawing pipeline
-//  - LVGL draws strips into two small buffers in fast internal RAM (drawing directly
-//    into PSRAM was the bottleneck).
+//  - LVGL draws strips into a small buffer in fast internal RAM (drawing directly into
+//    PSRAM was the bottleneck).
 //  - Two frame buffers in PSRAM: strips are copied into the hidden one ("back"). At the
 //    end of a refresh the panel switches to it at the next frame start, so a moving
 //    object never tears. Then the changed areas are copied into the other buffer too,
@@ -482,16 +484,12 @@ void board_init() {
   lv_tick_set_cb(tickCb);
   lv_display_t* disp = lv_display_create(SCREEN_W, SCREEN_H);
   const size_t bytes = SCREEN_W * DRAW_LINES * 2;
-  void* b1 = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  void* b2 = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!b1 || !b2) {   // fallback: slower, but works
-    Serial.println("Draw buffers: not enough internal RAM, using PSRAM");
-    if (b1) heap_caps_free(b1);
-    if (b2) heap_caps_free(b2);
-    b1 = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM);
-    b2 = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM);
+  void* buf = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!buf) {   // fallback: slower, but works
+    Serial.println("Draw buffer: not enough internal RAM, using PSRAM");
+    buf = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM);
   }
-  lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_buffers(disp, buf, nullptr, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
   void *f0 = nullptr, *f1 = nullptr;
   ESP_ERROR_CHECK(esp_lcd_rgb_panel_get_frame_buffer(panel, 2, &f0, &f1));
   fbs[0] = (uint8_t*)f0;
